@@ -1,0 +1,86 @@
+"""Batch mode end to end on a tiny generated video, with a fake model client."""
+
+import json
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+
+import live_camera
+from qwen_client import Analysis, QwenError
+
+
+class FakeClient:
+    def __init__(self, fail_first=False):
+        self.calls = []
+        self.fail_first = fail_first
+
+    def analyze(self, frames, span_s=0.0, previous=None, detector_labels=None):
+        self.calls.append((len(frames), span_s, previous))
+        if self.fail_first and len(self.calls) == 1:
+            raise QwenError("Server returned 500: boom")
+        return Analysis(objects=["ball"], description=f"call {len(self.calls)}",
+                        latency_s=0.1, raw="")
+
+
+def make_video(path, seconds=6, fps=10):
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (64, 48))
+    for i in range(seconds * fps):
+        frame = np.full((48, 64, 3), 255, np.uint8)
+        cv2.circle(frame, (5 + i % 50, 24), 5, (255, 0, 0), -1)
+        w.write(frame)
+    w.release()
+
+
+ARGS = SimpleNamespace(frames=4, frame_gap=0.5, interval=2.0, model="m")
+
+
+def run(tmp_path, monkeypatch, client, seconds=6):
+    monkeypatch.setattr(live_camera, "BATCH_FOLDER", str(tmp_path / "results"))
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, seconds=seconds)
+    live_camera.run_batch_video(str(clip), client, ARGS)
+    video = next((tmp_path / "results").glob("*.mp4"))
+    log = next((tmp_path / "results").glob("*.jsonl"))
+    assert video.stem == log.stem and video.stem.startswith("clip_")
+    return video, [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_segments_cover_the_whole_video(tmp_path, monkeypatch):
+    client = FakeClient()
+    video, entries = run(tmp_path, monkeypatch, client, seconds=7)
+    # 2 s segments back to back, plus the 1 s tail
+    assert [(e["t_start"], e["t_end"]) for e in entries] == [(0, 2), (2, 4), (4, 6), (6, 7)]
+    assert [c[0] for c in client.calls] == [4, 4, 4, 2]
+    assert client.calls[0][2] is None and client.calls[1][2] == "call 1"
+    assert entries[0]["video"] == "clip.mp4" and entries[0]["objects"] == ["ball"]
+    cap = cv2.VideoCapture(str(video))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 70   # every input frame written
+    cap.release()
+
+
+def test_very_short_clip_is_still_analysed(tmp_path, monkeypatch):
+    _, entries = run(tmp_path, monkeypatch, FakeClient(), seconds=1)
+    assert len(entries) == 1
+
+
+def test_each_answer_is_drawn_on_its_own_segment(tmp_path, monkeypatch):
+    drawn = []
+    monkeypatch.setattr(live_camera, "draw_overlay",
+                        lambda frame, analysis, *rest: drawn.append(analysis.description))
+    run(tmp_path, monkeypatch, FakeClient(), seconds=6)
+    assert drawn == ["call 1"] * 20 + ["call 2"] * 20 + ["call 3"] * 20
+
+
+def test_batch_keeps_going_after_a_model_error(tmp_path, monkeypatch):
+    client = FakeClient(fail_first=True)
+    _, entries = run(tmp_path, monkeypatch, client)
+    assert len(client.calls) == 3
+    assert "boom" in entries[0]["error"]
+    assert entries[1]["description"] == "call 2"
+
+
+def test_fmt_time():
+    assert live_camera.fmt_time(12.3) == "0:12"
+    assert live_camera.fmt_time(65) == "1:05"
+    assert live_camera.fmt_time(3725) == "1:02:05"

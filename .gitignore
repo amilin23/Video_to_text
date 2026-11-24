@@ -1,0 +1,31 @@
+# Secrets and local settings - never commit
+.env
+.env.*
+!.env.example
+settings.py
+.claude/settings.local.json
+*.pem
+*.key
+*.pfx
+
+# Videos, recordings and results
+videos/*
+!videos/README.md
+results/
+results_stream/
+*.jsonl
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.m4v
+*.pt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
