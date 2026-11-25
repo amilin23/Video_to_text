@@ -3,6 +3,8 @@
 Usage (credentials and MODE in .env):
     python live_camera.py
 
+KEYS in settings.py: 'private' = own API key (.env.private), 'public' = TM APIGate (.env.public).
+
 MODE=batch   every video in videos/ (or VIDEO in settings.py) is analysed along its own
              timeline; saves results/<video>_<time>.mp4 (annotated) and .jsonl
 MODE=stream  webcam (CAMERA in settings.py) with a live window; saves
@@ -241,12 +243,18 @@ def open_writer(path: str, fps: float, frame: np.ndarray) -> cv2.VideoWriter:
 
 
 def make_client(args) -> QwenClient:
-    """Connect to Qwen via APIGate and warn early if the credentials don't work."""
-    auth = ApiGateAuth(args.token_url, args.basic_auth)
-    client = QwenClient(args.endpoint, args.model, auth=auth, max_side=args.max_side,
-                        max_tokens=args.max_tokens, temperature=args.temperature,
-                        timeout_s=args.timeout, extra_body=args.extra_body,
-                        system_prompt=args.system_prompt)
+    """Connect to Qwen via APIGate and warn early if the credentials don't work.
+    
+    KEYS = 'public'  -> TM APIGate: token login (APIGATE_* in .env.public)
+    KEYS = 'private' -> own provider: plain API key (QWEN_* in .env.private)
+    """
+    common = dict(max_side=args.max_side, max_tokens=args.max_tokens, temperature=args.temperature,
+                  timeout_s=args.timeout, extra_body=args.extra_body, system_prompt=args.system_prompt)
+    if args.keys == "public":                                    # >>> CHANGED
+        auth = ApiGateAuth(args.token_url, args.basic_auth)
+        client = QwenClient(args.endpoint, args.model, auth=auth, verify=False, **common)
+    else:                                                        # >>> NEW
+        client = QwenClient(args.endpoint, args.model, api_key=args.api_key, verify=True, **common)
     warning = client.check_server()
     if warning:
         print(f"Warning: {warning}", file=sys.stderr)
@@ -266,7 +274,7 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         if args.stt_provider == "whisper":
             stt = WhisperTranscriber(args.whisper_model)
         elif eleven is None:
-            raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env file.")
+            raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env{args.keys}.")
         else:
             stt = eleven
     except VoiceError as exc:
@@ -609,8 +617,7 @@ def run_stream(args) -> None:
 
 
 def main() -> None:
-    load_env_files()  # before parse_args, which reads MODE and APIGATE_* from the environment
-    args = parse_args()
+    args = parse_args()         
     if args.mode == "batch":
         run_batch(args)
     else:
