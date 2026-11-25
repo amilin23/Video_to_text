@@ -13,6 +13,8 @@ BATCH_FOLDER = os.path.join(HERE, "results")
 STREAM_FOLDER = os.path.join(HERE, "results_stream")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 MODES = ("batch", "stream")
+STT_PROVIDERS = ("elevenlabs", "whisper")
+LANGUAGES = ("auto", "en", "ms")
 
 DEFAULTS = {
     "camera": 0,
@@ -29,6 +31,23 @@ DEFAULTS = {
     "yolo": None,
     "display": True,
     "max_runtime": 0,
+    # voice conversation (stream mode)
+    "voice": True,
+    "speak": True,
+    "language": "auto",
+    "stt_provider": "elevenlabs",
+    "stt_model": "scribe_v2",
+    "whisper_model": "small",
+    "stt_keyterms": ["ONT", "ONU", "OLT", "CPE", "LOS", "PON", "SSID"],
+    "tts_model": "eleven_flash_v2_5",
+    "voice_id": None,
+    "daily_char_limit": 4000,
+    "max_speech_chars": 300,
+    "max_record_seconds": 15,
+    "history_turns": 4,
+    "chat_frames": 2,
+    "chat_max_tokens": 250,
+    "chat_prompt": None,
 }
 
 
@@ -86,6 +105,13 @@ def parse_args() -> SimpleNamespace:
     args.mode = (os.environ.get("MODE") or "stream").strip().lower()
     if args.mode not in MODES:
         sys.exit(f"MODE in .env must be 'batch' or 'stream', not {args.mode!r}.")
+
+    if args.language not in LANGUAGES:
+        sys.exit(f"LANGUAGE in settings.py must be one of {', '.join(map(repr, LANGUAGES))}, not {args.language!r}.")
+    if args.stt_provider not in STT_PROVIDERS:
+        sys.exit(f"STT_PROVIDER in settings.py must be 'elevenlabs' or 'whisper', not {args.stt_provider!r}.")
+    args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None
+    args.voice_id = args.voice_id or os.environ.get("VOICE_ID") or None   # None = built-in default voice
 
     args.token_url = os.environ.get("APIGATE_TOKEN_URL")
     args.basic_auth = os.environ.get("APIGATE_BASIC_AUTH")

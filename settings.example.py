@@ -84,6 +84,64 @@ INTERVAL = 3
 FRAME_GAP = 0.5
 
 
+# ------------------------------- voice (stream mode) ---------------------------------
+# Press V in the video window, ask a question, press V again: the model answers from what the
+# camera sees and speaks the answer. Needs ELEVENLABS_API_KEY in .env and a microphone.
+# Only the answer is spoken (never the automatic descriptions). Text-to-speech is the only part
+# that uses up ElevenLabs credits in any quantity, so the settings below limit it.
+
+# False = no voice at all
+VOICE = True
+
+# False = answers are shown on screen but not spoken (also toggled with M while running)
+SPEAK = True
+
+# Language you speak and the answer comes back in: 'auto', 'en' (English) or 'ms' (Malay).
+# 'auto' detects it each time, which also copes with mixed Malay and English.
+LANGUAGE = 'auto'
+
+# Words that are often misheard. They bias the transcription towards these spellings
+# (ElevenLabs charges a small extra for this). Add your own equipment names.
+STT_KEYTERMS = ['ONT', 'ONU', 'OLT', 'CPE', 'LOS', 'PON', 'SSID']
+
+# Speech-to-text: 'elevenlabs' (best accuracy, about $0.20 per hour of speech) or 'whisper'
+# (free, runs on this computer: pip install faster-whisper, and the model must be on the computer)
+STT_PROVIDER = 'elevenlabs'
+STT_MODEL = 'scribe_v2'
+
+# Whisper only: 'tiny', 'base', 'small' (downloaded once from huggingface.co) or the path
+# of a folder that already holds a faster-whisper model
+WHISPER_MODEL = 'small'
+
+# Text-to-speech model. Flash costs half as much per character as the 'eleven_multilingual_v2'
+# model and answers faster; both speak English and Malay.
+TTS_MODEL = 'eleven_flash_v2_5'
+
+# ElevenLabs voice. None = VOICE_ID from .env, or a built-in default voice
+VOICE_ID = None
+
+# Credit limits: an answer is cut to this many characters (at a sentence end) before it is spoken,
+# and speech switches off for the rest of the day after this many characters. 0 = no daily limit.
+# Creator plan: about 131,000 characters per month = about 4,000 per working day.
+MAX_SPEECH_CHARS = 300
+DAILY_CHAR_LIMIT = 4000
+
+# Stop listening after this many seconds
+MAX_RECORD_SECONDS = 15
+
+# Earlier questions and answers the model remembers during the conversation
+HISTORY_TURNS = 4
+
+# Camera frames sent with each question (the newest one, plus older ones to show movement)
+CHAT_FRAMES = 2
+
+# Longest spoken answer the model may write, in tokens (short answers are cheaper to speak)
+CHAT_MAX_TOKENS = 250
+
+# Instructions for answering spoken questions. None = the built-in prompt (short, plain,
+# no lists, says so when unsure).
+CHAT_PROMPT = None
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on

@@ -49,6 +49,22 @@ RESPONSE_FORMAT = (
     '"description": "1-2 sentences on what is happening"}'
 )
 
+# Instructions for spoken conversations. The answer is read aloud by a text-to-speech
+# voice (billed per character), so it must be short, plain text. Override in settings (CHAT_PROMPT).
+CHAT_SYSTEM_PROMPT = (
+    "You are a voice assistant for field technicians. You can see a live camera and you answer "
+    "spoken questions about what is in view. Your answer is read aloud, so: reply in one to three "
+    "short sentences, plain words only, no lists, no markdown, no emoji. Use the camera image to "
+    "answer. If the image does not show what is asked, or you are unsure, say so briefly instead "
+    "of guessing. Never invent equipment models, settings or procedures."
+)
+
+LANGUAGE_HINTS = {
+    "en": "Always answer in English.",
+    "ms": "Sentiasa jawab dalam Bahasa Melayu.",
+    "auto": "Answer in the same language as the question.",
+}
+
 
 @dataclass
 class Analysis:
@@ -211,6 +227,73 @@ class QwenClient:
             return self._post(payload, retry_on_401=False)
         return r
 
+    def _complete(self, payload: dict[str, Any]) -> tuple[str, float]:
+        """Send one chat request. Returns (answer text, seconds taken)."""
+        started = time.monotonic()
+        try:
+            r = self._post(payload)
+        except requests.RequestException as exc:  # no connection, timeout, etc.
+            raise QwenError(f"Request to {self.endpoint} failed: {exc}") from exc
+        latency = time.monotonic() - started
+        if r.status_code != 200:                  # 401 wrong key, 400 bad option
+            raise QwenError(f"Server returned {r.status_code}: {r.text[:300]}")
+        try:
+            # OpenAI format: the answer is in choices[0].message.content
+            text = r.json()["choices"][0]["message"].get("content") or ""
+        except (ValueError, KeyError, IndexError) as exc:
+            raise QwenError(f"Unexpected response: {r.text[:300]}") from exc
+        return text, latency
+
+    def answer(
+        self,
+        question: str,
+        frames: Sequence[np.ndarray],
+        history: Sequence[tuple[str, str]] = (),
+        scene: str | None = None,
+        language: str = "auto",
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+    ) -> tuple[str, float]:
+        """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
+
+        frames   the most recent camera frames, oldest first (may be empty)
+        history  earlier (question, answer) pairs of this conversation, oldest first
+        scene    the latest automatic description of the video, as extra context
+        """
+        system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        for past_question, past_answer in history:
+            messages += [{"role": "user", "content": past_question},
+                         {"role": "assistant", "content": past_answer}]
+
+        if frames:
+            intro = ("Here is the current view from the camera." if len(frames) == 1 else
+                     f"Here are the {len(frames)} most recent camera frames, oldest first.")
+        else:
+            intro = "No camera image is available right now."
+        if scene:
+            intro += f" Automatic description of the video so far: {scene!r}."
+        content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+        for frame in frames:
+            content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
+        content.append({"type": "text", "text": f"Question: {question}"})
+        messages.append({"role": "user", "content": content})
+
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_tokens or self.max_tokens,
+            "temperature": self.temperature,
+            **self.extra_body,
+        }
+        text, latency = self._complete(payload)
+        if "</think>" in text:                    # thinking mode: keep only what follows it
+            text = text.rsplit("</think>", 1)[1]
+        text = text.strip()
+        if not text:
+            raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
+        return text, latency
+
     def analyze(
         self,
         frames: Sequence[np.ndarray],
@@ -262,24 +345,10 @@ class QwenClient:
             **self.extra_body,
         }
 
-        # --- 4. Send it and time how long the answer takes ---
-        started = time.monotonic()
-        try:
-            r = self._post(payload)
-        except requests.RequestException as exc:  # no connection, timeout, etc.
-            raise QwenError(f"Request to {self.endpoint} failed: {exc}") from exc
-        latency = time.monotonic() - started
+        # --- 4. Send it, time it, and take the answer text out of the reply ---
+        text, latency = self._complete(payload)
 
-        # --- 5. Check for errors and take the answer text out of the reply ---
-        if r.status_code != 200:                  # 401 wrong key, 400 bad option
-            raise QwenError(f"Server returned {r.status_code}: {r.text[:300]}")
-        try:
-            # OpenAI format: the answer is in choices[0].message.content
-            text = r.json()["choices"][0]["message"].get("content") or ""
-        except (ValueError, KeyError, IndexError) as exc:
-            raise QwenError(f"Unexpected response: {r.text[:300]}") from exc
-
-        # --- 6. Turn the answer text into objects + description ---
+        # --- 5. Turn the answer text into objects + description ---
         objects, description = parse_response(text)
         if not description and not objects:
              # Usually happens when thinking mode used up all the tokens before answering

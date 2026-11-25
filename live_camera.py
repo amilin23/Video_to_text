@@ -6,11 +6,15 @@ Usage (credentials and MODE in .env):
 MODE=batch   every video in videos/ (or VIDEO in settings.py) is analysed along its own
              timeline; saves results/<video>_<time>.mp4 (annotated) and .jsonl
 MODE=stream  webcam (CAMERA in settings.py) with a live window; saves
-             results_stream/webcam_<time>.mp4 (recording with overlay) and .jsonl
+             results_stream/webcam_<time>.mp4 (recording with overlay) and .jsonl.
+             Talk to the model with the V key (ElevenLabs speech-to-text and text-to-speech).
 
 Keys in the stream window:
     space  analyse now
     a      toggle automatic analysis
+    v      talk: press to start listening, press again to send (also interrupts an answer)
+    m      mute / unmute spoken answers
+    x      stop the spoken answer
     q/Esc  quit
 """
 
@@ -31,6 +35,7 @@ import numpy as np
 
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
 from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, output_paths, parse_args
+from voice import ElevenLabs, UsageTracker, VoiceChat, VoiceError, WhisperTranscriber, require_audio
 
 WINDOW = "Qwen live camera"
 
@@ -139,8 +144,13 @@ def ascii_text(text: str) -> str:
 
 
 def draw_overlay(frame: np.ndarray, analysis: Analysis | None, status: str,
-                 status_color: tuple[int, int, int]) -> None:
+                 status_color: tuple[int, int, int], chat_lines: list[str] | None = None,
+                 voice_status: str | None = None,
+                 voice_color: tuple[int, int, int] = (255, 255, 255)) -> None:
     """Draw the results on top of the video frame (changes the frame in place).
+
+    chat_lines: the voice conversation (question, answer), shown in a panel above the description.
+    voice_status: a second status line under the first one.
     """
     h, w = frame.shape[:2]
     font, scale, thickness = cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1
@@ -166,11 +176,28 @@ def draw_overlay(frame: np.ndarray, analysis: Analysis | None, status: str,
         y = h - panel_h + 8 + line_h * (i + 1) - 6
         cv2.putText(frame, line, (10, y), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
-    # Status line at the top.
-    status = ascii_text(status)
-    (tw, th), _ = cv2.getTextSize(status, font, 0.5, 1)
-    cv2.rectangle(frame, (0, 0), (tw + 16, th + 14), (0, 0, 0), -1)
-    cv2.putText(frame, status, (8, th + 6), font, 0.5, status_color, 1, cv2.LINE_AA)
+    # Voice conversation: a bluish panel just above the description panel.
+    if chat_lines:
+        wrapped = [ascii_text(part) for line in chat_lines for part in textwrap.wrap(line, wrap_at)][-8:]
+        chat_h = line_h * len(wrapped) + 16
+        top = max(h - panel_h - chat_h, 0)
+        panel = frame.copy()
+        cv2.rectangle(panel, (0, top), (w, h - panel_h), (80, 40, 0), -1)
+        cv2.addWeighted(panel, 0.7, frame, 0.3, 0, dst=frame)
+        for i, line in enumerate(wrapped):
+            y = top + 8 + line_h * (i + 1) - 6
+            cv2.putText(frame, line, (10, y), font, scale, (255, 255, 190), thickness, cv2.LINE_AA)
+
+    # Status line at the top (and the voice status under it).
+    y0 = 0
+    for text, color in ((status, status_color), (voice_status, voice_color)):
+        if not text:
+            continue
+        text = ascii_text(text)
+        (tw, th), _ = cv2.getTextSize(text, font, 0.5, 1)
+        cv2.rectangle(frame, (0, y0), (tw + 16, y0 + th + 14), (0, 0, 0), -1)
+        cv2.putText(frame, text, (8, y0 + th + 6), font, 0.5, color, 1, cv2.LINE_AA)
+        y0 += th + 14
 
 
 def fmt_time(seconds: float) -> str:
@@ -224,6 +251,60 @@ def make_client(args) -> QwenClient:
     if warning:
         print(f"Warning: {warning}", file=sys.stderr)
     return client
+
+
+def append_log_entry(path: str, started: float, entry: dict) -> None:
+    append_log(path, {"elapsed_s": round(time.monotonic() - started, 2), **entry})
+
+
+def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
+    """Build the voice conversation, or print why it cannot run and return None."""
+    try:
+        require_audio()
+        eleven = (ElevenLabs(args.elevenlabs_key, args.voice_id, args.tts_model, args.stt_model)
+                  if args.elevenlabs_key else None)
+        if args.stt_provider == "whisper":
+            stt = WhisperTranscriber(args.whisper_model)
+        elif eleven is None:
+            raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env file.")
+        else:
+            stt = eleven
+    except VoiceError as exc:
+        print(f"Voice is off: {exc}", file=sys.stderr, flush=True)
+        return None
+
+    def ask(question, history, context):
+        return client.answer(question, context["frames"], history, context["scene"], args.language,
+                             args.chat_prompt, args.chat_max_tokens)
+
+    def speak(text):
+        if eleven is None:
+            raise VoiceError("No ElevenLabs key, so answers cannot be spoken.")
+        return eleven.speak_stream(text)
+
+    if eleven is None:
+        print("No ELEVENLABS_API_KEY: answers will be shown but not spoken.", file=sys.stderr, flush=True)
+    return VoiceChat(stt, speak, ask, usage=UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json")),
+                     language=args.language, keyterms=args.stt_keyterms, speak=args.speak and eleven is not None,
+                     daily_char_limit=args.daily_char_limit, max_speech_chars=args.max_speech_chars,
+                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn)
+
+
+def start_text_input(voice: VoiceChat, context) -> None:
+    """Keyboard fallback: questions typed in the terminal (when there is one) go to the model too."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return
+
+    def loop() -> None:
+        for line in sys.stdin:
+            if line.strip() and not voice.ask_text(line, context):
+                print("(busy: wait for the current answer)", flush=True)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+VOICE_COLORS = {"listening": (0, 0, 255), "transcribing": (0, 255, 255), "thinking": (0, 255, 255),
+                "speaking": (0, 255, 0), "idle": (255, 255, 255)}
 
 
 # =============================== batch mode ===================================
@@ -378,6 +459,8 @@ def run_stream(args) -> None:
 
     # Holds the last few sampled frames with their time; when full, the oldest drops
     buffer: deque[tuple[float, np.ndarray]] = deque(maxlen=args.frames)
+    recent: list[np.ndarray] = []                 # the same frames, for voice questions
+    latest: np.ndarray | None = None
     current: Analysis | None = None
     error: str | None = None
     yolo_labels: list[str] = []
@@ -386,9 +469,22 @@ def run_stream(args) -> None:
     last_sample = last_activity = float("-inf")
     started = time.monotonic()
 
+    def chat_context() -> dict:
+        """What the model sees when a question is asked: the newest frames and the latest description."""
+        older = recent[-(args.chat_frames - 1):] if args.chat_frames > 1 else []
+        frames = list(older) + ([latest.copy()] if latest is not None else [])
+        return {"frames": frames, "scene": current.description if current else None}
+
+    voice = (make_voice(args, client, lambda entry: append_log_entry(log_out, started, entry))
+             if args.voice else None)
+
     print(f"Stream mode: camera {args.camera}, model {args.model}. Recording to {video_out}\n"
-          + ("Press space to analyse, a for auto, q to quit." if not args.no_display else "Ctrl+C to stop."),
+          + ("Press space to analyse, a for auto, " + ("v to talk, m to mute, " if voice else "") + "q to quit."
+             if not args.no_display else "Ctrl+C to stop."),
           flush=True)
+    if voice and sys.stdin and sys.stdin.isatty():
+        print("You can also type a question here and press Enter.", flush=True)
+        start_text_input(voice, chat_context)
 
     def handle(item) -> None:
         nonlocal current, error
@@ -406,10 +502,12 @@ def run_stream(args) -> None:
                 print("Camera stopped sending frames.", file=sys.stderr)
                 break
             now = time.monotonic()
+            latest = frame
 
             # Keep a copy of a frame every FRAME_GAP seconds (not every frame)
             if now - last_sample >= args.frame_gap:
                 buffer.append((now, frame.copy()))     # copy: OpenCV may reuse the frame's memory
+                recent = [f for _, f in buffer]
                 last_sample = now
 
             # Optional: YOLO draws boxes and collects object names
@@ -444,7 +542,15 @@ def run_stream(args) -> None:
             else:
                 status, color = args.model, (255, 255, 255)
             status = f"REC {fmt_time(now - started)}  " + status
-            draw_overlay(display, current, status, color)
+            chat_lines = voice_status = None
+            voice_color = (255, 255, 255)
+            if voice:
+                voice.tick(chat_context)
+                chat_lines = ([f"You: {voice.question}"] if voice.question else []) \
+                    + ([f"Bot: {voice.answer}"] if voice.answer else []) \
+                    + ([f"! {voice.error}"] if voice.error else []) + ([voice.notice] if voice.notice else [])
+                voice_status, voice_color = voice.status(), VOICE_COLORS[voice.state]
+            draw_overlay(display, current, status, color, chat_lines or None, voice_status, voice_color)
 
             # Record what is on screen
             if writer is None:
@@ -458,13 +564,23 @@ def run_stream(args) -> None:
             if not args.no_display:
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
-                if key in (ord("q"), 27):
+                char = chr(key).lower() if 0 < key < 128 else ""
+                if char == "q" or key == 27:
                     break
-                if key == ord(" "):
+                if char == " ":
                     manual_requested = True
-                elif key == ord("a"):
+                elif char == "a":
                     auto = not auto
                     last_activity = now
+                elif char in ("v", "m", "x"):
+                    if voice is None:
+                        print("Voice is off (see the message at start-up, or VOICE in settings.py).", flush=True)
+                    elif char == "v":
+                        voice.toggle(chat_context)
+                    elif char == "m":
+                        print("Speech muted." if voice.toggle_mute() else "Speech on.", flush=True)
+                    else:
+                        voice.interrupt()
 
             if args.max_runtime and now - started >= args.max_runtime:
                 break
@@ -472,11 +588,17 @@ def run_stream(args) -> None:
         pass
     finally:
         cap.release()
+        if voice:
+            voice.close()
         if writer is not None:
             writer.release()
         if not args.no_display:
             cv2.destroyAllWindows()
 
+    # Let an in-flight answer finish so it isn't lost (it is logged when it completes).
+    if voice and voice.busy:
+        print("Waiting for the last answer to finish...", flush=True)
+        voice.wait(timeout=client.timeout_s)
     # Let an in-flight analysis finish so its answer isn't lost.
     if worker.busy:
         print("Waiting for the last analysis to finish...", flush=True)
