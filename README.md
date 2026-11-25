@@ -11,35 +11,43 @@ video ──► a few frames every few seconds ──► APIGate (token) ──�
 
 ## Requirements
 
-- **Windows** with **Python 3.10 or newer**
+- **Windows** with **Python 3.10 or newer** installed for your user (no administrator rights needed)
 - APIGate credentials: the **token URL**, the **Basic Auth** value and the
   **chat-completions endpoint**, plus the **name of a vision model** the gateway serves
 
 ## Setup
 
-Run the following commands in PowerShell.
+Run the following commands in PowerShell. None of them need administrator rights.
 
 **1. Get the project**
 
+Clone into a new `i-bot` folder inside `Git_backup` (the folder must not already exist):
+
 ```powershell
+cd D:\pythonproject\Git_backup
 git clone https://github.com/D3vnadthan/i-bot.git
-cd i-bot
+cd D:\pythonproject\Git_backup\i-bot
 ```
 
-**2. Create and activate a virtual environment**
+If Git asks you to sign in, use a GitHub personal access token as the password.
+
+**2. Create a virtual environment**
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1
 ```
-
-The prompt then starts with `(.venv)`. Activate the environment again in every new PowerShell window.
 
 **3. Install the packages**
 
+Call the environment's Python directly. This avoids `Activate.ps1`, which Windows blocks
+by default without administrator rights:
+
 ```powershell
-pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+To use `.venv\Scripts\Activate.ps1` instead, first allow local scripts for your user only
+(no administrator rights needed): `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 **4. Add the credentials**
 
@@ -57,6 +65,18 @@ APIGATE_ENDPOINT=https://gateway-address/v1/chat/completions
 QWEN_MODEL=Qwen/Qwen3-VL-4B-Instruct
 ```
 
+If you already have a `.env` with the gateway's `VLLM_*` settings (for example in
+`NAAIS-_repo\Material_recycling\.env`), reuse those values:
+
+| In `i-bot\.env` | Copy from |
+|---|---|
+| `APIGATE_TOKEN_URL` | `VLLM_TOKEN_URL` |
+| `APIGATE_BASIC_AUTH` | `VLLM_AUTH_BASIC` |
+| `APIGATE_ENDPOINT` | `VLLM_VISION_API_BASE` + `/chat/completions` |
+| `QWEN_MODEL` | `VLLM_VISION_MODEL` |
+
+Do not copy the other entries (database and other service URLs). Keep the file private.
+
 The app fetches a Bearer token with the Basic Auth value, caches it for its lifetime
 (50 minutes if the server does not say), and fetches a new one automatically on a `401`.
 `.env` is excluded from git, so the credentials are never uploaded.
@@ -70,7 +90,7 @@ fails with `Response status 404 not defined`. To see what is served, call
 Set `MODE` in `.env`, save, then run the app:
 
 ```powershell
-python live_camera.py
+.\.venv\Scripts\python.exe live_camera.py
 ```
 
 | | `MODE=batch` | `MODE=stream` |
@@ -131,8 +151,8 @@ The `.jsonl` files hold one JSON object per line, one per analysis:
 ## Tests
 
 ```powershell
-pip install -r requirements-dev.txt
-pytest
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
 ```
 
 The tests fake the network, so they need no credentials.
@@ -167,6 +187,8 @@ and the older settings template that listed those features.
 | Problem | Solution |
 |---|---|
 | `Could not get an APIGate token` / `401` | Check `APIGATE_BASIC_AUTH` and `APIGATE_TOKEN_URL` in `.env` |
+| `Token server returned 500` with `XMLFault` / `Could not create connection to database server` | The gateway's own database is down. Your `.env` is fine; try again later or ask the gateway team |
+| `running scripts is disabled on this system` | Use `.\.venv\Scripts\python.exe` instead of `Activate.ps1`, or see step 3 of Setup |
 | `Response status 404 not defined for path '/v1/chat/completions'` | `QWEN_MODEL` is not served by the gateway; check `/models` |
 | `Server returned 400` after changing `EXTRA_BODY` | The server does not accept that option; remove it or set `EXTRA_BODY = None` |
 | Empty answers | Increase `MAX_TOKENS`, or turn off thinking in `EXTRA_BODY` |
