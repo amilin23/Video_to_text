@@ -135,3 +135,61 @@ def test_custom_system_prompt_is_sent():
 def test_check_server_reports_token_failure():
     client, _ = make_client([], token_responses=(FakeResponse(401),))
     assert "APIGATE" in client.check_server()
+
+
+# ------------------------------------------------ answering spoken questions
+
+def chat_payload(client):
+    return client.session.calls[0][1]["json"]
+
+
+def test_answer_sends_frames_history_and_question():
+    client, _ = make_client([answer("The red LOS light means no fibre signal.")])
+    text, latency = client.answer("What does the red light mean?", [FRAME, FRAME],
+                                  history=[("Hi", "Hello."), ("Is it on?", "Yes.")],
+                                  scene="A router on a desk.", language="ms", max_tokens=120)
+    assert text == "The red LOS light means no fibre signal." and latency >= 0
+    payload = chat_payload(client)
+    roles = [m["role"] for m in payload["messages"]]
+    assert roles == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert "Bahasa Melayu" in payload["messages"][0]["content"]
+    assert payload["messages"][1]["content"] == "Hi" and payload["messages"][2]["content"] == "Hello."
+    last = payload["messages"][-1]["content"]
+    assert [part["type"] for part in last] == ["text", "image_url", "image_url", "text"]
+    assert "A router on a desk." in last[0]["text"]
+    assert last[-1]["text"] == "Question: What does the red light mean?"
+    assert payload["max_tokens"] == 120
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}     # thinking stays off
+
+
+def test_answer_language_hints():
+    for language, expected in (("en", "English"), ("auto", "same language")):
+        client, _ = make_client([answer("ok")])
+        client.answer("q", [FRAME], language=language)
+        assert expected in chat_payload(client)["messages"][0]["content"]
+
+
+def test_answer_without_a_camera_image_says_so():
+    client, _ = make_client([answer("I cannot see anything.")])
+    client.answer("What is that?", [])
+    content = chat_payload(client)["messages"][-1]["content"]
+    assert [p["type"] for p in content] == ["text", "text"] and "No camera image" in content[0]["text"]
+
+
+def test_answer_uses_a_custom_prompt_and_strips_thinking():
+    client, _ = make_client([answer("<think>hm</think> Two routers. ")])
+    text, _ = client.answer("q", [FRAME], system_prompt="Be brief.")
+    assert text == "Two routers."
+    assert chat_payload(client)["messages"][0]["content"].startswith("Be brief.")
+
+
+def test_empty_answer_is_an_error():
+    client, _ = make_client([answer("   ")])
+    with pytest.raises(QwenError, match="no answer"):
+        client.answer("q", [FRAME])
+
+
+def test_answer_refreshes_an_expired_token_too():
+    client, _ = make_client([FakeResponse(401), answer("ok")], token_responses=(token("old"), token("new")))
+    assert client.answer("q", [FRAME])[0] == "ok"
+    assert [kw["headers"]["Authorization"] for _, kw in client.session.calls] == ["Bearer old", "Bearer new"]

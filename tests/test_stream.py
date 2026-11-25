@@ -1,6 +1,7 @@
 """Stream mode with a fake webcam and a fake model: no camera, window or network."""
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import numpy as np
 
 import live_camera
 from qwen_client import Analysis
+from voice import VoiceChat
 
 RealCapture = cv2.VideoCapture
 
@@ -45,7 +47,7 @@ def test_stream_records_video_and_json(tmp_path, monkeypatch):
     monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
     monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
     args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
-                           no_display=True, max_runtime=3)
+                           no_display=True, max_runtime=3, voice=False, chat_frames=2)
     live_camera.run_stream(args)
 
     out = tmp_path / "results_stream"
@@ -58,3 +60,65 @@ def test_stream_records_video_and_json(tmp_path, monkeypatch):
     seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
     cap.release()
     assert 2.5 < seconds < 3.5        # plays back at real speed despite the slow camera
+
+
+class FakeRecorder:
+    seconds = 99.0                   # the on-screen loop stops listening as soon as it looks
+
+    def start(self): pass
+    def stop(self): return b"wav"
+
+
+class FakeSTT:
+    def transcribe(self, wav, language=None, keyterms=()):
+        return "What is on the desk?"
+
+
+class FakeSpeaker:
+    def stop(self): pass
+
+    def play(self, chunks, on_first_audio=None):
+        list(chunks)
+
+
+def test_stream_with_voice_logs_the_question_with_the_camera_frames(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
+    contexts = []
+
+    def ask(question, history, context):
+        contexts.append(context)
+        return "A cup.", 0.1
+
+    def fake_make_voice(args, client, on_turn):
+        chat = VoiceChat(FakeSTT(), lambda text: iter([b"\x00\x00"]), ask, recorder=FakeRecorder(),
+                         speaker=FakeSpeaker(), on_turn=on_turn)
+        threading.Timer(0.5, chat.toggle).start()           # like pressing V once
+        return chat
+
+    monkeypatch.setattr(live_camera, "make_voice", fake_make_voice)
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
+                           no_display=True, max_runtime=3, voice=True, chat_frames=2)
+    live_camera.run_stream(args)
+
+    assert len(contexts) == 1
+    frames = contexts[0]["frames"]
+    assert 1 <= len(frames) <= 2 and frames[-1].shape == (120, 160, 3)
+    assert contexts[0]["scene"] in (None, "A cup.")
+    log = next((tmp_path / "results_stream").glob("webcam0_*.jsonl"))
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    turn = next(e for e in entries if e.get("type") == "voice")
+    assert turn["question"] == "What is on the desk?" and turn["answer"] == "A cup." and "elapsed_s" in turn
+    assert any(e.get("objects") == ["cup"] for e in entries)    # the automatic descriptions kept running
+
+
+def test_overlay_draws_the_conversation_and_voice_status():
+    plain = np.zeros((240, 320, 3), np.uint8)
+    live_camera.draw_overlay(plain, None, "status", (0, 255, 0))
+    talking = np.zeros((240, 320, 3), np.uint8)
+    live_camera.draw_overlay(talking, None, "status", (0, 255, 0),
+                             ["You: what is that light?", "Bot: It is the LOS light."], "LISTENING 2s", (0, 0, 255))
+    assert (talking != plain).any()
+    assert talking[20:40, :60].any()                            # the second status line (under the first)
+    assert talking[130:190].any() and not plain[130:190].any()  # the conversation panel above the description
