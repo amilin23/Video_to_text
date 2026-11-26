@@ -12,8 +12,11 @@
 #
 # (The older template with unimplemented options is in archive/settings.full.example.py.)
 
+# ------------------- keys (.env) ---------------------------------
+# Which keys to use: 'private' = .env.private (non-TM API key), 'public' = .env.public (TM Gateway)
+KEYS = 'private'
 
-# ------------------------------------------------------------ input
+# --------------------- input ------------------------------------
 # The mode (batch or stream) is chosen with MODE in .env.
 
 # Stream mode: which webcam. 0 = default webcam, 1 = second camera

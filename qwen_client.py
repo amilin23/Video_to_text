@@ -186,6 +186,8 @@ class QwenClient:
         endpoint: str,
         model: str,
         auth: ApiGateAuth | None = None,
+        api_key: str | None = None,
+        verify: bool = VERIFY_SSL, 
         max_side: int = 640,
         max_tokens: int = 800,
         temperature: float = 0.2,
@@ -196,6 +198,8 @@ class QwenClient:
         self.endpoint = endpoint      # full URL, ending in /chat/completions
         self.model = model
         self.auth = auth
+        self.api_key = api_key
+        self.verify = verify 
         self.max_side = max_side
         self.max_tokens = max_tokens
         self.temperature = temperature
@@ -219,8 +223,10 @@ class QwenClient:
         headers = {}
         if self.auth is not None:
             headers["Authorization"] = f"Bearer {self.auth.get_token()}"
+        elif self.api_key:                                         
+            headers["Authorization"] = f"Bearer {self.api_key}"   
         r = self.session.post(self.endpoint, json=payload, headers=headers,
-                              timeout=self.timeout_s, verify=VERIFY_SSL)
+                              timeout=self.timeout_s, verify=self.verify)
         if r.status_code == 401 and retry_on_401 and self.auth is not None:
             # Token was revoked or expired early: get a fresh one and try once more
             self.auth.get_token(force=True)

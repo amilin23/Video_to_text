@@ -4,8 +4,10 @@ import importlib.util
 import os
 import shutil
 import sys
+import json
 from datetime import datetime
 from types import SimpleNamespace
+from dotenv import load_dotenv 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIDEO_FOLDER = os.path.join(HERE, "videos")
@@ -99,8 +101,18 @@ def parse_args() -> SimpleNamespace:
             if value is not None:
                 values[key] = value
 
+    keys = (getattr(user, "KEYS", None) or "private").strip().lower()
+    if keys not in ("private", "public"):
+        sys.exit(f"KEYS in settings.py must be 'private' or 'public', not {keys!r}.")
+    env_file = os.path.join(HERE, f".env.{keys}")
+    if not os.path.isfile(env_file):
+        sys.exit(f"{env_file} not found. Copy .env.{keys}.example to .env.{keys} and fill it in.")
+    load_dotenv(env_file, override=True)
+    print(f"Using keys: {keys} (.env.{keys})")
+    
     args = SimpleNamespace(**values)
     args.no_display = not args.display
+    args.keys = keys 
 
     args.mode = (os.environ.get("MODE") or "stream").strip().lower()
     if args.mode not in MODES:
@@ -113,15 +125,29 @@ def parse_args() -> SimpleNamespace:
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None
     args.voice_id = args.voice_id or os.environ.get("VOICE_ID") or None   # None = built-in default voice
 
-    args.token_url = os.environ.get("APIGATE_TOKEN_URL")
-    args.basic_auth = os.environ.get("APIGATE_BASIC_AUTH")
-    args.endpoint = os.environ.get("APIGATE_ENDPOINT")
     args.model = getattr(user, "MODEL", None) or os.environ.get("QWEN_MODEL")
+    args.token_url = args.basic_auth = args.endpoint = None
+    args.api_key = args.base_url = None
 
-    missing = [name for name, value in (("APIGATE_TOKEN_URL", args.token_url),
-                                        ("APIGATE_BASIC_AUTH", args.basic_auth),
-                                        ("APIGATE_ENDPOINT", args.endpoint),
-                                        ("QWEN_MODEL", args.model)) if not value]
+    if keys == "public":        # TM's API gateway: token login
+        args.token_url = os.environ.get("APIGATE_TOKEN_URL")
+        args.basic_auth = os.environ.get("APIGATE_BASIC_AUTH")
+        args.endpoint = os.environ.get("APIGATE_ENDPOINT")
+        required = (("APIGATE_TOKEN_URL", args.token_url),
+                    ("APIGATE_BASIC_AUTH", args.basic_auth),
+                    ("APIGATE_ENDPOINT", args.endpoint),
+                    ("QWEN_MODEL", args.model))
+    else:                       # Own Qwen provider: plain API key
+        args.api_key = os.environ.get("QWEN_API_KEY")
+        args.base_url = getattr(user, "BASE_URL", None) or os.environ.get("QWEN_BASE_URL")
+        required = (("QWEN_API_KEY", args.api_key),
+                    ("QWEN_BASE_URL", args.base_url),
+                    ("QWEN_MODEL", args.model))
+        
+    if keys == "private" and args.base_url:
+        args.endpoint = args.base_url.rstrip("/") + "/chat/completions"
+
+    missing = [name for name, value in required if not value]
     if missing:
-        sys.exit(f"Set {', '.join(missing)} in your .env file (see .env.example).")
+        sys.exit(f"Set {', '.join(missing)} in .env.{keys} (see .env.{keys}.example).")
     return args
