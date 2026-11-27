@@ -1,13 +1,11 @@
-"""Settings for live_camera.py: read from .env and settings.py."""
+"""Settings for live_camera.py: read from .env (credentials, KEYS picks private/public) and settings.py."""
 
 import importlib.util
 import os
 import shutil
 import sys
-import json
 from datetime import datetime
 from types import SimpleNamespace
-from dotenv import load_dotenv 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIDEO_FOLDER = os.path.join(HERE, "videos")
@@ -41,8 +39,6 @@ DEFAULTS = {
     "stt_model": "scribe_v2",
     "whisper_model": "small",
     "stt_keyterms": ["ONT", "ONU", "OLT", "CPE", "LOS", "PON", "SSID"],
-    "tts_model": "eleven_flash_v2_5",
-    "voice_id": None,
     "daily_char_limit": 4000,
     "max_speech_chars": 300,
     "max_record_seconds": 15,
@@ -51,6 +47,13 @@ DEFAULTS = {
     "chat_max_tokens": 250,
     "chat_prompt": None,
 }
+
+# Settings that live only in .env. Each setting has exactly one home, so a value in settings.py
+# can never silently override (or be overridden by) .env.
+ENV_ONLY = {"KEYS": "KEYS", "MODEL": "QWEN_MODEL or APIGATE_MODEL", "BASE_URL": "QWEN_BASE_URL",
+            "VOICE_ID": "VOICE_ID", "TTS_MODEL": "TTS_MODEL"}
+KEYS = ("private", "public")    # KEYS in .env: own provider or TM APIGate
+DEFAULT_TTS_MODEL = "eleven_flash_v2_5"
 
 
 def list_videos(folder: str) -> list[str]:
@@ -100,19 +103,19 @@ def parse_args() -> SimpleNamespace:
             value = getattr(user, key.upper(), None)
             if value is not None:
                 values[key] = value
+        moved = [f"{name} -> {env}" for name, env in ENV_ONLY.items() if getattr(user, name, None) is not None]
+        if moved:
+            sys.exit("These settings live only in .env. Remove them from settings.py and set them "
+                     f"in .env instead: {', '.join(moved)}")
 
-    keys = (getattr(user, "KEYS", None) or "private").strip().lower()
-    if keys not in ("private", "public"):
-        sys.exit(f"KEYS in settings.py must be 'private' or 'public', not {keys!r}.")
-    env_file = os.path.join(HERE, f".env.{keys}")
-    if not os.path.isfile(env_file):
-        sys.exit(f"{env_file} not found. Copy .env.{keys}.example to .env.{keys} and fill it in.")
-    load_dotenv(env_file, override=True)
-    print(f"Using keys: {keys} (.env.{keys})")
-    
+    keys = (os.environ.get("KEYS") or "private").strip().lower()
+    if keys not in KEYS:
+        sys.exit(f"KEYS in .env must be 'private' or 'public', not {keys!r}.")
+    print(f"Using keys: {keys}")
+
     args = SimpleNamespace(**values)
     args.no_display = not args.display
-    args.keys = keys 
+    args.keys = keys
 
     args.mode = (os.environ.get("MODE") or "stream").strip().lower()
     if args.mode not in MODES:
@@ -123,31 +126,32 @@ def parse_args() -> SimpleNamespace:
     if args.stt_provider not in STT_PROVIDERS:
         sys.exit(f"STT_PROVIDER in settings.py must be 'elevenlabs' or 'whisper', not {args.stt_provider!r}.")
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None
-    args.voice_id = args.voice_id or os.environ.get("VOICE_ID") or None   # None = built-in default voice
+    args.voice_id = os.environ.get("VOICE_ID") or None              # None = built-in default voice
+    args.tts_model = os.environ.get("TTS_MODEL") or DEFAULT_TTS_MODEL
 
-    args.model = getattr(user, "MODEL", None) or os.environ.get("QWEN_MODEL")
+    # Both sets of credentials can sit in .env; only the chosen one is read.
     args.token_url = args.basic_auth = args.endpoint = None
     args.api_key = args.base_url = None
-
     if keys == "public":        # TM's API gateway: token login
         args.token_url = os.environ.get("APIGATE_TOKEN_URL")
         args.basic_auth = os.environ.get("APIGATE_BASIC_AUTH")
         args.endpoint = os.environ.get("APIGATE_ENDPOINT")
+        args.model = os.environ.get("APIGATE_MODEL")
         required = (("APIGATE_TOKEN_URL", args.token_url),
                     ("APIGATE_BASIC_AUTH", args.basic_auth),
                     ("APIGATE_ENDPOINT", args.endpoint),
-                    ("QWEN_MODEL", args.model))
+                    ("APIGATE_MODEL", args.model))
     else:                       # Own Qwen provider: plain API key
         args.api_key = os.environ.get("QWEN_API_KEY")
-        args.base_url = getattr(user, "BASE_URL", None) or os.environ.get("QWEN_BASE_URL")
+        args.base_url = os.environ.get("QWEN_BASE_URL")
+        args.model = os.environ.get("QWEN_MODEL")
         required = (("QWEN_API_KEY", args.api_key),
                     ("QWEN_BASE_URL", args.base_url),
                     ("QWEN_MODEL", args.model))
-        
-    if keys == "private" and args.base_url:
-        args.endpoint = args.base_url.rstrip("/") + "/chat/completions"
+        if args.base_url:
+            args.endpoint = args.base_url.rstrip("/") + "/chat/completions"
 
     missing = [name for name, value in required if not value]
     if missing:
-        sys.exit(f"Set {', '.join(missing)} in .env.{keys} (see .env.{keys}.example).")
+        sys.exit(f"KEYS={keys}: set {', '.join(missing)} in your .env file (see .env.example).")
     return args

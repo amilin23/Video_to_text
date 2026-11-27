@@ -8,13 +8,12 @@
 #   - Yes/no is True or False:      DISPLAY = False
 #   - None means "use the default"
 #   - Windows paths: use forward slashes, e.g. 'C:/videos/clip.mp4'
-#   - Credentials do NOT go here. They stay in .env (APIGATE_*).
+#   - Credentials, URLs and the model/voice names do NOT go here. They live only in .env:
+#     KEYS (private/public), QWEN_*, APIGATE_*, ELEVENLABS_API_KEY, VOICE_ID, TTS_MODEL.
 #
 # (The older template with unimplemented options is in archive/settings.full.example.py.)
 
-# ------------------- keys (.env) ---------------------------------
-# Which keys to use: 'private' = .env.private (non-TM API key), 'public' = .env.public (TM Gateway)
-KEYS = 'private'
+# Which credentials to use (private = own provider, public = TM APIGate) is KEYS in .env.
 
 # --------------------- input ------------------------------------
 # The mode (batch or stream) is chosen with MODE in .env.
@@ -28,9 +27,7 @@ VIDEO = None
 
 
 # -------------------- model -----------------------------------
-
-# Model name as the server knows it. None = use QWEN_MODEL from .env
-MODEL = None
+# The model name is QWEN_MODEL (private) or APIGATE_MODEL (public) in .env.
 
 # Extra fields sent with every request. This turns Qwen's thinking off, so
 # answers come back faster. Set to None to send nothing extra.
@@ -116,12 +113,7 @@ STT_MODEL = 'scribe_v2'
 # of a folder that already holds a faster-whisper model
 WHISPER_MODEL = 'small'
 
-# Text-to-speech model. Flash costs half as much per character as the 'eleven_multilingual_v2'
-# model and answers faster; both speak English and Malay.
-TTS_MODEL = 'eleven_flash_v2_5'
-
-# ElevenLabs voice. None = VOICE_ID from .env, or a built-in default voice
-VOICE_ID = None
+# The voice (VOICE_ID) and speech model (TTS_MODEL) are set in .env.
 
 # Credit limits: an answer is cut to this many characters (at a sentence end) before it is spoken,
 # and speech switches off for the rest of the day after this many characters. 0 = no daily limit.

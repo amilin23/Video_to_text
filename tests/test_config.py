@@ -9,35 +9,70 @@ ENV = {
     "APIGATE_TOKEN_URL": "https://gw/token",
     "APIGATE_BASIC_AUTH": "b",
     "APIGATE_ENDPOINT": "https://gw/v1/chat/completions",
-    "QWEN_MODEL": "Qwen/Qwen3-VL-4B-Instruct",
+    "APIGATE_MODEL": "Qwen/Qwen3-VL-4B-Instruct",
+    "QWEN_API_KEY": "provider-key",
+    "QWEN_BASE_URL": "https://provider/v1/",
+    "QWEN_MODEL": "provider-vl-model",
 }
 
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    """Point config at an empty temp project folder with the env vars set."""
+    """Point config at an empty temp project folder with both sets of credentials in the env."""
     (tmp_path / "videos").mkdir()
     monkeypatch.setattr(config, "HERE", str(tmp_path))
     monkeypatch.setattr(config, "VIDEO_FOLDER", str(tmp_path / "videos"))
     for key, value in ENV.items():
         monkeypatch.setenv(key, value)
-    for name in ("MODE", "ELEVENLABS_API_KEY", "VOICE_ID"):
+    for name in ("MODE", "KEYS", "ELEVENLABS_API_KEY", "VOICE_ID", "TTS_MODEL"):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
 
 
-def test_reads_apigate_settings_from_env(project):
+def test_public_keys_read_only_the_apigate_settings(project, monkeypatch):
+    monkeypatch.setenv("KEYS", "public")
     args = config.parse_args()
+    assert args.keys == "public"
     assert args.token_url == ENV["APIGATE_TOKEN_URL"]
     assert args.basic_auth == ENV["APIGATE_BASIC_AUTH"]
     assert args.endpoint == ENV["APIGATE_ENDPOINT"]
+    assert args.model == ENV["APIGATE_MODEL"]
+    assert args.api_key is None
+
+
+def test_private_keys_are_the_default_and_read_only_the_provider_settings(project):
+    args = config.parse_args()
+    assert args.keys == "private"
+    assert args.api_key == ENV["QWEN_API_KEY"]
+    assert args.endpoint == "https://provider/v1/chat/completions"
     assert args.model == ENV["QWEN_MODEL"]
+    assert args.token_url is None and args.basic_auth is None
 
 
-def test_missing_env_names_what_is_missing(project, monkeypatch):
-    monkeypatch.delenv("APIGATE_BASIC_AUTH")
-    with pytest.raises(SystemExit, match="APIGATE_BASIC_AUTH"):
+def test_keys_value_is_case_and_space_tolerant(project, monkeypatch):
+    monkeypatch.setenv("KEYS", " Public ")
+    assert config.parse_args().keys == "public"
+
+
+def test_bad_keys_value_is_rejected(project, monkeypatch):
+    monkeypatch.setenv("KEYS", "shared")
+    with pytest.raises(SystemExit, match="KEYS in .env must be 'private' or 'public'"):
         config.parse_args()
+
+
+@pytest.mark.parametrize("keys, name", [("public", "APIGATE_BASIC_AUTH"), ("public", "APIGATE_MODEL"),
+                                        ("private", "QWEN_API_KEY"), ("private", "QWEN_MODEL")])
+def test_missing_env_names_what_is_missing(project, monkeypatch, keys, name):
+    monkeypatch.setenv("KEYS", keys)
+    monkeypatch.delenv(name)
+    with pytest.raises(SystemExit, match=f"KEYS={keys}: set {name}"):
+        config.parse_args()
+
+
+def test_the_unused_side_may_be_empty(project, monkeypatch):
+    for name in ("APIGATE_TOKEN_URL", "APIGATE_BASIC_AUTH", "APIGATE_ENDPOINT", "APIGATE_MODEL"):
+        monkeypatch.delenv(name)
+    assert config.parse_args().keys == "private"
 
 
 @pytest.mark.parametrize("value, mode", [(None, "stream"), ("batch", "batch"),
@@ -54,12 +89,23 @@ def test_bad_mode_is_rejected(project, monkeypatch):
         config.parse_args()
 
 
-def test_settings_override_defaults_and_model(project):
-    (project / "settings.py").write_text("FRAMES = 2\nMODEL = 'other'\nCAMERA = 1\n")
+def test_settings_override_defaults(project):
+    (project / "settings.py").write_text("FRAMES = 2\nCAMERA = 1\nMODEL = None\n")   # None = not set
     args = config.parse_args()
     assert args.frames == 2
-    assert args.model == "other"
     assert args.camera == 1
+    assert args.model == ENV["QWEN_MODEL"]
+
+
+@pytest.mark.parametrize("line, env_name", [("KEYS = 'public'", "KEYS"),
+                                            ("MODEL = 'other'", "QWEN_MODEL or APIGATE_MODEL"),
+                                            ("BASE_URL = 'https://x'", "QWEN_BASE_URL"),
+                                            ("VOICE_ID = 'abc'", "VOICE_ID"),
+                                            ("TTS_MODEL = 'eleven_v3'", "TTS_MODEL")])
+def test_env_only_settings_in_settings_py_are_refused(project, line, env_name):
+    (project / "settings.py").write_text(line + "\n")
+    with pytest.raises(SystemExit, match=f"-> {env_name}"):
+        config.parse_args()
 
 
 def test_batch_inputs_all_videos_or_one(project):
@@ -94,7 +140,8 @@ def test_shipped_template_loads(project):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     names = {n.lower() for n in dir(mod) if n.isupper()}
-    assert names - set(config.DEFAULTS) <= {"model"}
+    assert names <= set(config.DEFAULTS)
+    assert not names & {n.lower() for n in config.ENV_ONLY}
 
 
 def test_voice_defaults(project):
@@ -110,13 +157,18 @@ def test_voice_defaults(project):
 def test_voice_settings_come_from_env_and_settings(project, monkeypatch):
     monkeypatch.setenv("ELEVENLABS_API_KEY", "key123")
     monkeypatch.setenv("VOICE_ID", "from-env")
-    assert config.parse_args().voice_id == "from-env"
-    (project / "settings.py").write_text("VOICE_ID = 'from-settings'\nSPEAK = False\nLANGUAGE = 'ms'\n"
+    (project / "settings.py").write_text("SPEAK = False\nLANGUAGE = 'ms'\n"
                                          "DAILY_CHAR_LIMIT = 0\nSTT_PROVIDER = 'whisper'\n")
     args = config.parse_args()
-    assert (args.elevenlabs_key, args.voice_id) == ("key123", "from-settings")
+    assert (args.elevenlabs_key, args.voice_id) == ("key123", "from-env")
     assert args.speak is False and args.language == "ms" and args.stt_provider == "whisper"
     assert args.daily_char_limit == 0                            # 0 is kept, not treated as "unset"
+
+
+def test_tts_model_comes_from_env(project, monkeypatch):
+    assert config.parse_args().tts_model == "eleven_flash_v2_5"
+    monkeypatch.setenv("TTS_MODEL", "eleven_multilingual_v2")
+    assert config.parse_args().tts_model == "eleven_multilingual_v2"
 
 
 @pytest.mark.parametrize("line, message", [
@@ -136,6 +188,6 @@ def test_template_voice_settings_match_the_built_in_defaults(project):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     for name in ("VOICE", "SPEAK", "LANGUAGE", "STT_KEYTERMS", "STT_PROVIDER", "STT_MODEL", "WHISPER_MODEL",
-                 "TTS_MODEL", "VOICE_ID", "MAX_SPEECH_CHARS", "DAILY_CHAR_LIMIT", "MAX_RECORD_SECONDS",
+                 "MAX_SPEECH_CHARS", "DAILY_CHAR_LIMIT", "MAX_RECORD_SECONDS",
                  "HISTORY_TURNS", "CHAT_FRAMES", "CHAT_MAX_TOKENS", "CHAT_PROMPT"):
         assert getattr(mod, name) == config.DEFAULTS[name.lower()], name
