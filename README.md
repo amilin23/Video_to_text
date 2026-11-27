@@ -53,63 +53,48 @@ pip install -r requirements.txt
 
 **4. Add the credentials**
 
-There are two credential files, one for each way to reach the model. Create the one
-you have access to (or both):
-
-| | **public** (TM APIGate) | **private** (own provider) |
-|---|---|---|
-| Template | `.env.public.example` | `.env.private.example` |
-| Your file | `.env.public` | `.env.private` |
-| Login | Token, fetched with Basic Auth | Plain API key |
-
-**Public (TM APIGate):**
+All credentials go in **one file, `.env`**. It has a section for each way to reach the model;
+fill in the one you have access to (or both):
 
 ```powershell
-copy .env.public.example .env.public
+copy .env.example .env
 ```
 
-Open `.env.public` and fill in:
+Open `.env` and fill in:
 
 ```
 MODE=stream
+KEYS=private                                 # private or public: which section below is used
+
+# PRIVATE (KEYS=private): your own Qwen provider
+QWEN_API_KEY=your-provider-key
+QWEN_BASE_URL=https://provider-address/v1     # without /chat/completions; the app adds it
+QWEN_MODEL=your-vision-model-name
+
+# PUBLIC (KEYS=public): TM APIGate
 APIGATE_TOKEN_URL=https://gateway-address/token
 APIGATE_BASIC_AUTH=base64-of-key:secret
 APIGATE_ENDPOINT=https://gateway-address/v1/chat/completions
-QWEN_MODEL=Qwen/Qwen3-VL-4B-Instruct
-ELEVENLABS_API_KEY=
-VOICE_ID=
+APIGATE_MODEL=Qwen/Qwen3-VL-4B-Instruct
+
+# Voice (optional, used with either)
+ELEVENLABS_API_KEY=your-elevenlabs-key
+VOICE_ID=                                    # empty = built-in voice
+TTS_MODEL=eleven_flash_v2_5                  # speech model
 ```
 
-The app fetches a Bearer token with the Basic Auth value, caches it for its lifetime
+Only the section chosen by `KEYS` is read, so the other one can stay empty. Each side has its
+own model name, so switching needs no other edits. `.env` is excluded from git, so the
+credentials are never uploaded.
+
+Each setting lives in exactly one place: credentials, URLs, `KEYS` and the model and voice names
+in `.env`; everything else in `settings.py`. Putting `KEYS`, `MODEL`, `BASE_URL`, `VOICE_ID` or
+`TTS_MODEL` in `settings.py` stops the app with a message saying to move it to `.env`.
+
+The app fetches the APIGate Bearer token with the Basic Auth value, caches it for its lifetime
 (50 minutes if the server does not say), and fetches a new one automatically on a `401`.
 
-**Private (own provider):**
-
-```powershell
-copy .env.private.example .env.private
-```
-
-Open `.env.private` and fill in:
-
-```
-MODE=stream
-QWEN_API_KEY=your-provider-key
-QWEN_BASE_URL=https://provider-address/v1
-QWEN_MODEL=your-vision-model-name
-ELEVENLABS_API_KEY=
-VOICE_ID=
-```
-
-`QWEN_BASE_URL` is the address **without** `/chat/completions`; the app adds it.
-
-Both files are excluded from git, so the credentials are never uploaded.
-`ELEVENLABS_API_KEY` and `VOICE_ID` are optional (only for voice); put them in each file you use.
-
-The app fetches a Bearer token with the Basic Auth value, caches it for its lifetime
-(50 minutes if the server does not say), and fetches a new one automatically on a `401`.
-`.env` is excluded from git, so the credentials are never uploaded.
-
-`QWEN_MODEL` must be a model the gateway actually serves; requesting any other name
+`APIGATE_MODEL` must be a model the gateway actually serves; requesting any other name
 fails with `Response status 404 not defined`. To see what is served, call
 `GET <endpoint without /chat/completions>/models` with the token.
 
@@ -117,37 +102,25 @@ For voice, create the key at elevenlabs.io under **Developers > API Keys** and a
 **Speech to Text** and **Text to Speech** (nothing else is needed). Without a key,
 voice is simply off and everything else works. FFmpeg is not needed.
 
-**5. Choose which credentials to use**
-
-Run the app once (`python live_camera.py`) so it creates `settings.py`, then set `KEYS` in `settings.py`:
-
-```python
-KEYS = 'private'    # own provider, reads .env.private
-KEYS = 'public'     # TM APIGate,   reads .env.public
-```
-
-The first line the app prints confirms the choice, for example:
-
-```
-Using keys: private (.env.private)
-```
-
 ## Choosing the credentials
 
-| | `KEYS = 'public'` | `KEYS = 'private'` |
-|---|---|---|
-| Reaches the model through | TM APIGate | Your own Qwen provider |
-| Credentials file | `.env.public` | `.env.private` |
-| Login | Token (Basic Auth → Bearer token, renewed automatically) | Plain API key (`Authorization: Bearer <key>`) |
-| Certificate check | Off (agreed for the TM network) | On |
-| Network | May require the TM network / VPN | Normal internet |
+Set `KEYS` in `.env` (default `private`):
 
-To switch, change `KEYS` in `settings.py`, save, and run the app again.
-Everything else (modes, voice, results) works the same with either.
+| | `KEYS=private` | `KEYS=public` |
+|---|---|---|
+| Reaches the model through | Your own Qwen provider | TM APIGate |
+| Fields used | `QWEN_API_KEY`, `QWEN_BASE_URL`, `QWEN_MODEL` | `APIGATE_TOKEN_URL`, `APIGATE_BASIC_AUTH`, `APIGATE_ENDPOINT`, `APIGATE_MODEL` |
+| Login | Plain API key (`Authorization: Bearer <key>`) | Token (Basic Auth → Bearer token, renewed automatically) |
+| Certificate check | On | Off (agreed for the TM network) |
+| Network | Normal internet | May require the TM network / VPN |
+
+To switch, change `KEYS` in `.env`, save, and run the app again. The first line the app prints
+confirms the choice, for example `Using keys: private`. Everything else (modes, voice, results)
+works the same with either.
 
 ## Modes
 
-Set `MODE` in the credentials file you use (`.env.public` or `.env.private`), save, then run the app:
+Set `MODE` in `.env`, save, then run the app:
 
 ```powershell
 python live_camera.py
@@ -202,7 +175,7 @@ descriptions, and the settings below keep the cost down:
 |---|---|---|
 | `MAX_SPEECH_CHARS` | 300 | An answer is cut at a sentence end before it is spoken |
 | `DAILY_CHAR_LIMIT` | 4000 | After this many spoken characters in a day, answers are shown but not spoken (0 = no limit) |
-| `TTS_MODEL` | `eleven_flash_v2_5` | The cheapest and fastest voice; speaks English and Malay |
+| `TTS_MODEL` (`.env`) | `eleven_flash_v2_5` | The cheaper, faster model. `eleven_multilingual_v2` costs twice the credits, and the same voice can sound different |
 | `SPEAK` / key **M** | on | Turn spoken answers off, keeping the text |
 
 The speech-to-text of a question costs far less than speaking the answer (about $0.20 per hour of
@@ -240,15 +213,13 @@ voice question adds one line with `"type": "voice"`:
 
 ## Configuration
 
-`MODE` and the credentials are in `.env.public` / `.env.private`. All other settings are in
+`MODE`, `KEYS` and the credentials are in `.env`. All other settings are in
 **`settings.py`** (created on the first run), each with a comment explaining it. The most useful:
 
 | Setting | Description |
 |---|---|
-| `KEYS` | `'private'` = own provider (`.env.private`), `'public'` = TM APIGate (`.env.public`) |
 | `VIDEO` | Batch: `None` = every video in `videos/`, or one file name |
 | `CAMERA` | Stream: webcam number (default 0) |
-| `MODEL` | Override `QWEN_MODEL` from the credentials file |
 | `INTERVAL` | Batch: seconds per analysed piece. Stream: seconds between analyses, 0 = only on Space (default 3) |
 | `FRAMES` | Frames sent per analysis (default 4) |
 | `FRAME_GAP` | Stream: seconds between those frames (default 0.5) |
@@ -304,7 +275,7 @@ that listed those features.
 | Problem | Solution |
 |---|---|
 | `Could not get an APIGate token` / `401` | Check `APIGATE_BASIC_AUTH` and `APIGATE_TOKEN_URL` in `.env` |
-| `Response status 404 not defined for path '/v1/chat/completions'` | `QWEN_MODEL` is not served by the gateway; check `/models` |
+| `Response status 404 not defined for path '/v1/chat/completions'` | `APIGATE_MODEL` is not served by the gateway; check `/models` |
 | `Server returned 400` after changing `EXTRA_BODY` | The server does not accept that option; remove it or set `EXTRA_BODY = None` |
 | Empty answers | Increase `MAX_TOKENS`, or turn off thinking in `EXTRA_BODY` |
 | Slow answers | Lower `FRAMES` or `MAX_SIDE` |
@@ -319,10 +290,10 @@ that listed those features.
 | `credits are used up` | The ElevenLabs plan has run out; answers are still shown as text |
 | Malay words transcribed wrongly | Set `LANGUAGE = 'ms'` (or `'en'`) instead of `'auto'`, and add the words to `STT_KEYTERMS` |
 | Camera does not open | Close other apps using the camera, or set `CAMERA = 1` |
-| `.env.public not found` / `.env.private not found` | Copy the matching `.example` file and fill it in (Setup step 4), or switch `KEYS` |
-| `Set ... in .env.public` / `Set ... in .env.private` | Fill in the listed fields in that file |
-| `KEYS in settings.py must be 'private' or 'public'` | Check the spelling of `KEYS` in `settings.py` |
-| Private: `Server returned 401` | Check `QWEN_API_KEY` in `.env.private` (no spaces or quotes around it) |
+| `KEYS=private: set ...` / `KEYS=public: set ...` | Fill in the listed fields in `.env`, or switch `KEYS` |
+| `KEYS in .env must be 'private' or 'public'` | Check the spelling of `KEYS` in `.env` |
+| `These settings live only in .env` | Remove the listed lines from `settings.py` and set them in `.env` |
+| Private: `Server returned 401` | Check `QWEN_API_KEY` in `.env` (no spaces or quotes around it) |
 | Private: `Server returned 404` | Check `QWEN_BASE_URL` ends in `/v1` (without `/chat/completions`) and `QWEN_MODEL` is correct |
 
 ## Privacy

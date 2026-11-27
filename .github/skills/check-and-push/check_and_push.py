@@ -19,6 +19,7 @@ import sys
 REMOTE = "ibot"
 REMOTE_URL = "https://github.com/D3vnadthan/i-bot.git"
 MAX_FILE_MB = 10
+ENV_FILES = (".env", ".env.public", ".env.private")     # local credential files, never pushed
 
 # Files that must never be pushed, even if someone removes them from .gitignore
 FORBIDDEN = re.compile(
@@ -57,11 +58,18 @@ def candidate_files() -> list[str]:
 
 
 def env_secrets() -> list[str]:
-    """Actual private values in the local .env: keys, both halves of Basic Auth, gateway URLs."""
+    """Actual private values in the local credential files (.env, .env.public, .env.private):
+    keys, both halves of Basic Auth, gateway URLs."""
     values: list[str] = []
-    if not os.path.isfile(".env"):
-        return values
-    with open(".env", encoding="utf-8", errors="replace") as f:
+    for path in ENV_FILES:
+        if os.path.isfile(path):
+            values += _secrets_in(path)
+    return values
+
+
+def _secrets_in(path: str) -> list[str]:
+    values: list[str] = []
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             name, sep, value = line.strip().partition("=")
             value = value.strip().strip("'\"")
@@ -81,7 +89,7 @@ def env_secrets() -> list[str]:
 
 def secret_rule(line: str, known: list[str]) -> str | None:
     if any(value in line for value in known):
-        return "value from your .env"
+        return "value from your .env files"
     if TOKEN_PATTERNS.search(line):
         return "looks like a credential"
     m = ASSIGNMENT.search(line)

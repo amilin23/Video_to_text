@@ -1,9 +1,9 @@
 """Video -> Qwen vision model (via TM APIGate): detect objects and explain what is happening.
 
-Usage (credentials and MODE in .env):
+Usage (credentials, KEYS and MODE in .env):
     python live_camera.py
 
-KEYS in settings.py: 'private' = own API key (.env.private), 'public' = TM APIGate (.env.public).
+KEYS in .env: 'private' = own provider (QWEN_* in .env), 'public' = TM APIGate (APIGATE_* in .env).
 
 MODE=batch   every video in videos/ (or VIDEO in settings.py) is analysed along its own
              timeline; saves results/<video>_<time>.mp4 (annotated) and .jsonl
@@ -245,15 +245,15 @@ def open_writer(path: str, fps: float, frame: np.ndarray) -> cv2.VideoWriter:
 def make_client(args) -> QwenClient:
     """Connect to Qwen via APIGate and warn early if the credentials don't work.
     
-    KEYS = 'public'  -> TM APIGate: token login (APIGATE_* in .env.public)
-    KEYS = 'private' -> own provider: plain API key (QWEN_* in .env.private)
+    KEYS=public  -> TM APIGate: token login (APIGATE_* in .env)
+    KEYS=private -> own provider: plain API key (QWEN_* in .env)
     """
     common = dict(max_side=args.max_side, max_tokens=args.max_tokens, temperature=args.temperature,
                   timeout_s=args.timeout, extra_body=args.extra_body, system_prompt=args.system_prompt)
-    if args.keys == "public":                                    # >>> CHANGED
+    if args.keys == "public":
         auth = ApiGateAuth(args.token_url, args.basic_auth)
         client = QwenClient(args.endpoint, args.model, auth=auth, verify=False, **common)
-    else:                                                        # >>> NEW
+    else:
         client = QwenClient(args.endpoint, args.model, api_key=args.api_key, verify=True, **common)
     warning = client.check_server()
     if warning:
@@ -274,7 +274,7 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         if args.stt_provider == "whisper":
             stt = WhisperTranscriber(args.whisper_model)
         elif eleven is None:
-            raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env{args.keys}.")
+            raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env file.")
         else:
             stt = eleven
     except VoiceError as exc:
@@ -292,6 +292,8 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
 
     if eleven is None:
         print("No ELEVENLABS_API_KEY: answers will be shown but not spoken.", file=sys.stderr, flush=True)
+    else:
+        print(f"Voice: {eleven.voice_id}  |  speech model: {eleven.tts_model}", flush=True)
     return VoiceChat(stt, speak, ask, usage=UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json")),
                      language=args.language, keyterms=args.stt_keyterms, speak=args.speak and eleven is not None,
                      daily_char_limit=args.daily_char_limit, max_speech_chars=args.max_speech_chars,
@@ -617,7 +619,8 @@ def run_stream(args) -> None:
 
 
 def main() -> None:
-    args = parse_args()         
+    load_env_files()  # before parse_args, which reads KEYS, MODE and the credentials from the environment
+    args = parse_args()
     if args.mode == "batch":
         run_batch(args)
     else:
