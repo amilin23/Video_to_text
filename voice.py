@@ -28,6 +28,7 @@ ELEVENLABS_URL = "https://api.elevenlabs.io"
 DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"     # ElevenLabs premade voice "Rachel"
 PCM_RATE = 22050                              # output_format=pcm_22050: 16-bit mono
 LANGUAGES = ("auto", "en", "ms")
+MIN_RECORD_S = 0.5      # shorter recordings are rejected by speech-to-text
 
 
 class VoiceError(RuntimeError):
@@ -214,12 +215,14 @@ class Recorder:
     def seconds(self) -> float:
         return time.monotonic() - self.started if self._stream else 0.0
 
-    def stop(self) -> bytes:
+    def stop(self) -> bytes | None:
         if self._stream is not None:
             self._stream.stop()
             self._stream.close()
             self._stream = None
         samples = np.concatenate(self._chunks)[:, 0] if self._chunks else np.zeros(0, dtype=np.int16)
+        if len(samples) < MIN_RECORD_S * self.rate:
+            return None
         return wav_bytes(samples, self.rate)
 
 
@@ -409,6 +412,11 @@ class VoiceChat:
 
     def _finish(self, context) -> None:
         wav = self.recorder.stop()
+        if wav is None:
+            self.state = "idle"
+            self._fail(VoiceError(f"Recording too short (under {MIN_RECORD_S:g}s). "
+                                  "Press v, speak for a second or more, then press v again."))
+            return
         self._released = time.monotonic()
         self._start(wav, None, context)
 
