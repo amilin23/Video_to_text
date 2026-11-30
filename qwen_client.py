@@ -49,6 +49,14 @@ RESPONSE_FORMAT = (
     '"description": "1-2 sentences on what is happening"}'
 )
 
+# Option 1 (MERGE = True): one request returns the spoken answer AND a fresh description.
+MERGED_FORMAT = (
+    "Reply with JSON only, no other text, in exactly this shape: "
+    '{"answer": "your short spoken answer to the question", '
+    '"objects": ["short object names"], '
+    '"description": "1-2 sentences on what is happening"}'
+)
+
 # Instructions for spoken conversations. The answer is read aloud by a text-to-speech
 # voice (billed per character), so it must be short, plain text. Override in settings (CHAT_PROMPT).
 CHAT_SYSTEM_PROMPT = (
@@ -299,6 +307,55 @@ class QwenClient:
         if not text:
             raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
         return text, latency
+
+    def answer_and_describe(
+        self,
+        question: str,
+        frames: Sequence[np.ndarray],
+        history: Sequence[tuple[str, str]] = (),
+        scene: str | None = None,
+        language: str = "auto",
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+    ) -> tuple[str, Analysis]:
+        """Option 1 (merge): one request -> (spoken answer, fresh objects + description)."""
+        system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        for past_question, past_answer in history:
+            messages += [{"role": "user", "content": past_question},
+                         {"role": "assistant", "content": past_answer}]
+
+        intro = (f"Here are the {len(frames)} most recent camera frames, oldest first."
+                 if frames else "No camera image is available right now.")
+        if scene:
+            intro += f" Your previous description was: {scene!r}."
+        content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+        for frame in frames:
+            content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
+        content.append({"type": "text", "text": f"Question: {question}\n{MERGED_FORMAT}"})
+        messages.append({"role": "user", "content": content})
+
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": (max_tokens or self.max_tokens) + 200,   # room for the description too
+            "temperature": self.temperature,
+            **self.extra_body,
+        }
+        text, latency = self._complete(payload)
+
+        objects, description = parse_response(text)
+        answer = ""
+        reply = text.rsplit("</think>", 1)[1] if "</think>" in text else text
+        start, end = reply.find("{"), reply.rfind("}")
+        if start != -1 and end > start:
+            try:
+                answer = str(json.loads(reply[start:end + 1]).get("answer") or "").strip()
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        if not answer:
+            raise QwenError("The merged reply had no answer (try a higher CHAT_MAX_TOKENS).")
+        return answer, Analysis(objects=objects, description=description, latency_s=latency, raw=text)
 
     def analyze(
         self,

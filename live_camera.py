@@ -265,7 +265,7 @@ def append_log_entry(path: str, started: float, entry: dict) -> None:
     append_log(path, {"elapsed_s": round(time.monotonic() - started, 2), **entry})
 
 
-def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
+def make_voice(args, client: QwenClient, on_turn, on_scene=None) -> VoiceChat | None:
     """Build the voice conversation, or print why it cannot run and return None."""
     try:
         require_audio()
@@ -282,6 +282,13 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         return None
 
     def ask(question, history, context):
+        if args.merge:      # Option 1: answer + fresh description in one call
+            answer, analysis = client.answer_and_describe(
+                question, context["frames"], history, context["scene"], args.language,
+                args.chat_prompt, args.chat_max_tokens)
+            if on_scene:
+                on_scene(analysis)          # updates the screen like an automatic analysis
+            return answer, analysis.latency_s
         return client.answer(question, context["frames"], history, context["scene"], args.language,
                              args.chat_prompt, args.chat_max_tokens)
 
@@ -483,7 +490,9 @@ def run_stream(args) -> None:
         frames = list(older) + ([latest.copy()] if latest is not None else [])
         return {"frames": frames, "scene": current.description if current else None}
 
-    voice = (make_voice(args, client, lambda entry: append_log_entry(log_out, started, entry))
+    voice = (make_voice(args, client,
+                        lambda entry: append_log_entry(log_out, started, {**entry, "merge": args.merge}),
+                        on_scene=worker.results.put)
              if args.voice else None)
 
     print(f"Stream mode: camera {args.camera}, model {args.model}. Recording to {video_out}\n"

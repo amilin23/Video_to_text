@@ -50,6 +50,7 @@ DEFAULTS = {
     "chat_frames": 2,
     "chat_max_tokens": 250,
     "chat_prompt": None,
+    "merge": False,
 }
 
 

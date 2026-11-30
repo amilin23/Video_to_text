@@ -145,6 +145,9 @@ CHAT_MAX_TOKENS = 250
 # no lists, says so when unsure).
 CHAT_PROMPT = None
 
+# Option 1 test: True = a voice question also returns a fresh description in the SAME Qwen call
+MERGE = True 
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
