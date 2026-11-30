@@ -332,7 +332,8 @@ python agent_session.py
 
 Just talk; **use headphones**, otherwise the agent hears itself. Keys in the window: **Space** describe
 the camera now, **A** automatic descriptions on/off, **M** mute your microphone, **Q** / **Esc** end.
-`STREAM_VIDEO` works here too. Everything is logged in `results_agent/<source>_<time>.jsonl`:
+`STREAM_VIDEO` works here too. The window is recorded to `results_agent/<source>_<time>.mp4` (no sound),
+and everything is logged in `results_agent/<source>_<time>.jsonl`:
 `user` (what the agent heard), `agent` (its answer, with `response_s`), `first_audio`
 (`to_first_audio_s`, from your words being transcribed to the first sound) and `context` (each camera
 description sent). Agents are billed per minute of conversation on the ElevenLabs plan.

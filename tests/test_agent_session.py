@@ -10,6 +10,8 @@ import numpy as np
 import agent_session
 from qwen_client import Analysis
 
+RealCapture = cv2.VideoCapture          # the tests replace cv2.VideoCapture with a fake camera
+
 
 class FakeCamera:
     def __init__(self, index):
@@ -93,6 +95,12 @@ def test_camera_descriptions_go_to_the_agent_and_everything_is_logged(tmp_path, 
     agent = next(e for e in entries if e["type"] == "agent")
     assert agent["text"] == "It means there is no fibre signal." and agent["response_s"] >= 0
     assert next(e for e in entries if e["type"] == "first_audio")["to_first_audio_s"] >= 0
+
+    video = next((tmp_path / "results_agent").glob("webcam0_*.mp4"))      # the window was recorded
+    cap = RealCapture(str(video))
+    seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    assert 1.5 <= seconds <= 3                                           # real speed (about 2 s)
 
 
 class FakeRawStream:

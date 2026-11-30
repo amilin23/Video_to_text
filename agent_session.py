@@ -37,7 +37,7 @@ import cv2
 import numpy as np
 
 from config import HERE, VIDEO_FOLDER, output_paths, parse_args
-from live_camera import AnalysisWorker, append_log, draw_overlay, fmt_time, make_client
+from live_camera import AnalysisWorker, append_log, draw_overlay, fmt_time, make_client, open_writer
 from qwen_client import Analysis
 from voice import VoiceError, _sounddevice
 
@@ -205,9 +205,16 @@ def run_agent(args, agent_id: str) -> None:
     client = make_client(args)                   # Qwen, only for the camera descriptions
     worker = AnalysisWorker(client)
     source = os.path.splitext(os.path.basename(video_file))[0] if video_file else f"webcam{args.camera}"
-    _, log_path = output_paths(AGENT_FOLDER, source)
+    video_out, log_path = output_paths(AGENT_FOLDER, source)
     started = time.monotonic()
     log = AgentLog(log_path, started)
+    # The window (video + camera description + conversation) is recorded by the clock, like
+    # live_camera.py's stream mode, so the saved video plays back at real speed. It has no sound.
+    rec_fps = cap.get(cv2.CAP_PROP_FPS)
+    rec_fps = rec_fps if 1 <= rec_fps <= 60 else 20.0
+    writer = None
+    written = 0
+    rec_start = 0.0
     audio = SoundDeviceAudio(on_output=log.audio)
     conversation = make_conversation(args, agent_id, audio, log)
 
@@ -221,7 +228,7 @@ def run_agent(args, agent_id: str) -> None:
 
     shown = f"video {os.path.basename(video_file)}" if video_file else f"camera {args.camera}"
     print(f"Agent session: {shown}, camera descriptions by {args.model}, agent {agent_id}.\n"
-          f"Log: {log_path}\nJust talk (use headphones). "
+          f"Recording to {video_out}\nJust talk (use headphones). "
           + ("Space = describe now, a = auto, m = mute mic, q = quit." if not args.no_display else "Ctrl+C to stop."),
           flush=True)
     conversation.start_session()
@@ -269,17 +276,27 @@ def run_agent(args, agent_id: str) -> None:
                               current.description if current else None, None)
                 last_activity, manual = now, False
 
+            if worker.busy:
+                status, color = "Describing the camera...", (0, 255, 255)
+            elif error:
+                status, color = f"Error: {error[:80]}", (0, 0, 255)
+            else:
+                status, color = f"Agent live  {fmt_time(now - started)}", (0, 255, 0)
+            mic = "mic MUTED (m)" if audio.muted else "mic on: just talk"
+            display = frame.copy()
+            draw_overlay(display, current, status, color, list(log.lines) or None, mic,
+                         (0, 0, 255) if audio.muted else (0, 255, 0))
+
+            # Record what is on screen
+            if writer is None:
+                writer = open_writer(video_out, rec_fps, display)
+                rec_start = now
+            due_frames = int((now - rec_start) * rec_fps) + 1
+            while written < due_frames:
+                writer.write(display)
+                written += 1
+
             if not args.no_display:
-                if worker.busy:
-                    status, color = "Describing the camera...", (0, 255, 255)
-                elif error:
-                    status, color = f"Error: {error[:80]}", (0, 0, 255)
-                else:
-                    status, color = f"Agent live  {fmt_time(now - started)}", (0, 255, 0)
-                mic = "mic MUTED (m)" if audio.muted else "mic on: just talk"
-                display = frame.copy()
-                draw_overlay(display, current, status, color, list(log.lines) or None, mic,
-                             (0, 0, 255) if audio.muted else (0, 255, 0))
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
                 char = chr(key).lower() if 0 < key < 128 else ""
@@ -303,9 +320,11 @@ def run_agent(args, agent_id: str) -> None:
         conversation_id = conversation.wait_for_session_end()
         if conversation_id:
             log.write({"type": "conversation_id", "id": conversation_id})
+        if writer is not None:
+            writer.release()
         if not args.no_display:
             cv2.destroyAllWindows()
-    print(f"Saved {log_path}", flush=True)
+    print(f"Saved {video_out}\n      {log_path}", flush=True)
 
 
 def main() -> None:
