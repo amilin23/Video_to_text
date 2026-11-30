@@ -14,6 +14,7 @@ videos/*
 !videos/README.md
 results/
 results_stream/
+results_agent/
 *.jsonl
 *.mp4
 *.mov

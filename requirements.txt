@@ -3,6 +3,7 @@ numpy>=1.24
 requests>=2.31
 python-dotenv>=1.0
 sounddevice>=0.4   # microphone and speaker, for voice questions
+elevenlabs>=2.0    # only for agent_session.py (ElevenLabs Agent test)
 # Optional, free local speech-to-text (STT_PROVIDER = 'whisper'); the model files must be on the computer:
 # faster-whisper>=1.0
 # Optional, only for --yolo (note: ultralytics is AGPL-3.0 licensed):

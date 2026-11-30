@@ -296,6 +296,44 @@ To push, you need write access to the repository and the packages in `requiremen
 To use the skill in another repository, change `REMOTE_URL` at the top of the script and the
 address in `SKILL.md`.
 
+## ElevenLabs Agent test (`agent_session.py`)
+
+A live conversation instead of the V key: an **ElevenLabs Agent** hears you and speaks, and **our Qwen**
+answers as the agent's *Custom LLM*. The agent cannot see the camera itself, so the script describes the
+camera with Qwen every `INTERVAL` seconds and sends each description into the conversation as context.
+
+```
+microphone ⇄ ElevenLabs Agent (speech-to-text → Qwen → text-to-speech) ⇄ speakers
+camera ──► Qwen description every few seconds ──► sent to the agent as context
+```
+
+**One-time setup in the ElevenLabs dashboard**
+
+1. **Agents → Create agent** (blank). Choose the voice and the language(s).
+2. **LLM → Custom LLM**: Server URL = your `QWEN_BASE_URL` (ending in `/v1`), Model ID = your
+   `QWEN_MODEL`, API key = your `QWEN_API_KEY` (saved as a secret). Only a provider reachable from the
+   internet works here, so this uses the **private** keys, not APIGate.
+3. Turn on **Custom LLM extra body**: the script then sends `EXTRA_BODY` (thinking off) with every turn.
+4. System prompt, for example: *"You are a voice assistant for field technicians. You receive camera
+   updates describing what the camera sees. Answer questions about the view in one to three short
+   sentences. If the camera updates don't show it, say so."*
+5. Copy the **agent ID** into `.env.private`: `ELEVENLABS_AGENT_ID=...`
+6. The ElevenLabs API key needs the **ElevenLabs Agents** permission as well (edit the key on elevenlabs.io).
+
+**Run**
+
+```powershell
+pip install -r requirements.txt
+python agent_session.py
+```
+
+Just talk; **use headphones**, otherwise the agent hears itself. Keys in the window: **Space** describe
+the camera now, **A** automatic descriptions on/off, **M** mute your microphone, **Q** / **Esc** end.
+`STREAM_VIDEO` works here too. Everything is logged in `results_agent/<source>_<time>.jsonl`:
+`user` (what the agent heard), `agent` (its answer, with `response_s`), `first_audio`
+(`to_first_audio_s`, from your words being transcribed to the first sound) and `context` (each camera
+description sent). Agents are billed per minute of conversation on the ElevenLabs plan.
+
 ## Archive
 
 `archive/` holds code that is not used by the app: tests for features that were never
