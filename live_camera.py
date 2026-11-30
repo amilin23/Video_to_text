@@ -36,7 +36,7 @@ import cv2
 import numpy as np
 
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
-from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, output_paths, parse_args
+from config import BATCH_FOLDER, STREAM_FOLDER, VIDEO_FOLDER, batch_inputs, output_paths, parse_args
 from voice import ElevenLabs, UsageTracker, VoiceChat, VoiceError, WhisperTranscriber, require_audio
 
 WINDOW = "Qwen live camera"
@@ -452,19 +452,33 @@ def run_batch(args) -> None:
 # =============================== stream mode ==================================
 
 def run_stream(args) -> None:
-    """Webcam with a live window; records the annotated video and the answers."""
-    cap = cv2.VideoCapture(int(args.camera))
-    if not cap.isOpened():
-        sys.exit(f"Could not open camera {args.camera}. "
-                 "Check it is connected and not used by another app, or set CAMERA = 1.")
+    """Webcam (or a video file, STREAM_VIDEO) with a live window; records the annotated video and the answers."""
+    video_file = None
+    if getattr(args, "stream_video", None):         # play a file instead of the webcam, so V works on it
+        name = args.stream_video
+        video_file = name if os.path.isfile(name) else os.path.join(VIDEO_FOLDER, name)
+        if not os.path.isfile(video_file):
+            sys.exit(f"STREAM_VIDEO = {name!r} not found (looked in {VIDEO_FOLDER}).")
+        cap = cv2.VideoCapture(video_file)
+        if not cap.isOpened():
+            sys.exit(f"Could not open {video_file}.")
+    else:
+        cap = cv2.VideoCapture(int(args.camera))
+        if not cap.isOpened():
+            sys.exit(f"Could not open camera {args.camera}. "
+                     "Check it is connected and not used by another app, or set CAMERA = 1.")
     client = make_client(args)
     yolo = load_yolo(args.yolo) if args.yolo else None
     worker = AnalysisWorker(client)
-    video_out, log_out = output_paths(STREAM_FOLDER, f"webcam{args.camera}")
+    source = os.path.splitext(os.path.basename(video_file))[0] if video_file else f"webcam{args.camera}"
+    video_out, log_out = output_paths(STREAM_FOLDER, source)
 
     # Webcams often deliver fewer frames than they claim. Frames are written by the clock
     # (repeated or skipped as needed) so the recording plays back at real speed.
     rec_fps = cap.get(cv2.CAP_PROP_FPS)
+    # A file would be read as fast as the disk allows, so it is slowed down to its own speed.
+    play_fps = rec_fps if video_file and 1 <= rec_fps <= 240 else None
+    frames_read = 0
     rec_fps = rec_fps if 1 <= rec_fps <= 60 else 20.0
     writer = None
     written = 0
@@ -492,7 +506,8 @@ def run_stream(args) -> None:
                         lambda entry: append_log_entry(log_out, started, {**entry, "audio_direct": args.audio_direct}))
              if args.voice else None)
 
-    print(f"Stream mode: camera {args.camera}, model {args.model}. Recording to {video_out}\n"
+    shown = f"video {os.path.basename(video_file)}" if video_file else f"camera {args.camera}"
+    print(f"Stream mode: {shown}, model {args.model}. Recording to {video_out}\n"
           + ("Press space to analyse, a for auto, " + ("v to talk, m to mute, " if voice else "") + "q to quit."
              if not args.no_display else "Ctrl+C to stop."),
           flush=True)
@@ -513,8 +528,13 @@ def run_stream(args) -> None:
         while True:
             ok, frame = cap.read()
             if not ok:
-                print("Camera stopped sending frames.", file=sys.stderr)
+                print("End of the video." if video_file else "Camera stopped sending frames.", file=sys.stderr)
                 break
+            if play_fps:                               # a file: wait so it plays at its real speed
+                frames_read += 1
+                delay = started + frames_read / play_fps - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
             now = time.monotonic()
             latest = frame
 

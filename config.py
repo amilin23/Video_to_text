@@ -21,6 +21,7 @@ LANGUAGES = ("auto", "en", "ms")
 DEFAULTS = {
     "camera": 0,
     "video": None,
+    "stream_video": None,
     "frames": 4,
     "frame_gap": 0.5,
     "interval": 3.0,

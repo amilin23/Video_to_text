@@ -122,3 +122,23 @@ def test_overlay_draws_the_conversation_and_voice_status():
     assert (talking != plain).any()
     assert talking[20:40, :60].any()                            # the second status line (under the first)
     assert talking[130:190].any() and not plain[130:190].any()  # the conversation panel above the description
+
+
+def test_stream_can_play_a_video_file_at_its_own_speed(tmp_path, monkeypatch):
+    clip = tmp_path / "clip.avi"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 120))
+    for i in range(15):                                   # 1.5 s at 10 fps
+        writer.write(np.full((120, 160, 3), i * 10, np.uint8))
+    writer.release()
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.3,
+                           no_display=True, max_runtime=10, voice=False, chat_frames=2,
+                           stream_video=str(clip))
+    began = time.monotonic()
+    live_camera.run_stream(args)
+    took = time.monotonic() - began
+
+    assert 1.2 <= took < 5                               # played in real time, stopped at the end
+    out = tmp_path / "results_stream"
+    assert next(out.glob("clip_*.mp4")) and next(out.glob("clip_*.jsonl"))
