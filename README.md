@@ -296,6 +296,39 @@ To push, you need write access to the repository and the packages in `requiremen
 To use the skill in another repository, change `REMOTE_URL` at the top of the script and the
 address in `SKILL.md`.
 
+## Live session test (`live_session.py`, Gemini Live API)
+
+A live video call with a Gemini realtime model: it **hears the microphone continuously**, **sees the
+camera** (about one frame a second) and **answers out loud by itself** over one open connection. There is
+no V key, and Qwen, ElevenLabs speech-to-text and ElevenLabs voices are not used. You can talk over it to
+interrupt.
+
+```
+microphone (continuous) ─┐
+                         ├──► Gemini Live (one WebSocket) ──► spoken answer ──► speakers
+camera, ~1 frame/s ──────┘
+```
+
+**Setup**
+
+1. Get a key at **aistudio.google.com → Get API key** and put it in the credentials file you use
+   (`.env.private` or `.env.public`): `GEMINI_API_KEY=...`
+2. `pip install -r requirements.txt` (adds `google-genai`).
+3. In `settings.py`, optionally: `LIVE_MODEL` (default `'gemini-3.8-live'`; any model listed under
+   **Live API** on AI Studio's rate-limit page), `LIVE_VOICE` (e.g. `'Puck'`), `LIVE_FPS` (default 1).
+
+**Run**
+
+```powershell
+python live_session.py
+```
+
+Just talk; **use headphones**, otherwise Gemini hears itself. Keys: **M** mute your microphone, **Q** / **Esc**
+end. `STREAM_VIDEO` works here too. Each turn is logged in `results_live/<source>_<time>.jsonl` with what
+you said, what Gemini said, and `after_speech_s` (from the last word Gemini heard from you to the first
+sound of its answer). The camera and microphone go to Google the whole time the session is open, and
+the Live API counts tokens per minute: keep `LIVE_FPS` low.
+
 ## Archive
 
 `archive/` holds code that is not used by the app: tests for features that were never

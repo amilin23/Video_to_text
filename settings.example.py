@@ -149,6 +149,19 @@ CHAT_MAX_TOKENS = 250
 # no lists, says so when unsure).
 CHAT_PROMPT = None
 
+# ------------------------------- live session (live_session.py) ---------------------
+# A live video call with Gemini: it hears the microphone, sees the camera and answers out loud
+# itself (no V key, no ElevenLabs, no Qwen). Needs GEMINI_API_KEY in .env and: pip install google-genai
+
+# A Gemini Live API model (the "Live API" models on the AI Studio rate-limit page)
+LIVE_MODEL = 'gemini-3.8-live'
+
+# Gemini's voice, e.g. 'Puck', 'Kore', 'Charon'. None = the model's default voice
+LIVE_VOICE = None
+
+# Camera frames sent to Gemini per second. More = sees movement better, but uses more tokens
+LIVE_FPS = 1.0
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on

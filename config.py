@@ -51,6 +51,10 @@ DEFAULTS = {
     "chat_frames": 2,
     "chat_max_tokens": 250,
     "chat_prompt": None,
+    # live session (live_session.py, Gemini Live API)
+    "live_model": "gemini-3.8-live",
+    "live_voice": None,
+    "live_fps": 1.0,
 }
 
 
