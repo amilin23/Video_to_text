@@ -66,12 +66,27 @@ def test_interruption_stops_playback_and_is_logged(tmp_path):
 
 
 def test_config_asks_for_audio_transcripts_and_the_voice():
-    args = SimpleNamespace(chat_prompt=None, language="ms", live_voice="Puck")
+    args = SimpleNamespace(chat_prompt=None, language="ms", live_voice="Puck", live_interrupt=True)
     config = types.LiveConnectConfig(**live_session.live_config(args))     # valid for the SDK
     assert config.response_modalities == [types.Modality.AUDIO]
     assert "Bahasa Melayu" in str(config.system_instruction)
     assert config.speech_config.voice_config.prebuilt_voice_config.voice_name == "Puck"
     assert config.input_audio_transcription is not None and config.context_window_compression is not None
+    assert config.realtime_input_config is None                          # talking over it interrupts
+
+
+def test_without_interrupt_gemini_finishes_and_the_mic_waits():
+    args = SimpleNamespace(chat_prompt=None, language="auto", live_voice=None, live_interrupt=False)
+    config = types.LiveConnectConfig(**live_session.live_config(args))
+    assert config.realtime_input_config.activity_handling == types.ActivityHandling.NO_INTERRUPTION
+
+    audio = live_session.LiveAudio(hold_mic_while_speaking=True)
+    assert not audio.speaking
+    audio.play(b"\x00\x00" * 12000)                                     # 0.5 s of answer
+    assert audio.speaking                                                # mic paused while it plays
+    audio.clear()
+    assert not audio.speaking
+    assert not live_session.LiveAudio(hold_mic_while_speaking=False).speaking
 
 
 class FakeSession:
@@ -134,7 +149,7 @@ def test_live_session_streams_mic_and_frames_and_logs_the_turn(tmp_path, monkeyp
     monkeypatch.setattr(live_session.cv2, "VideoCapture", FakeCamera)
     args = SimpleNamespace(camera=0, stream_video=None, live_model="gemini-3.8-live", live_fps=5.0,
                            live_voice=None, max_side=320, chat_prompt=None, language="auto",
-                           no_display=True, max_runtime=1.5)
+                           no_display=True, max_runtime=1.5, live_interrupt=False)
     client, audio = FakeClient(), FakeAudio()
     live_session.run_live(args, "key", client=client, audio=audio)
 

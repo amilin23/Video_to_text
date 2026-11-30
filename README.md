@@ -315,7 +315,8 @@ camera, ~1 frame/s ──────┘
    (`.env.private` or `.env.public`): `GEMINI_API_KEY=...`
 2. `pip install -r requirements.txt` (adds `google-genai`).
 3. In `settings.py`, optionally: `LIVE_MODEL` (default `'gemini-3.8-live'`; any model listed under
-   **Live API** on AI Studio's rate-limit page), `LIVE_VOICE` (e.g. `'Puck'`), `LIVE_FPS` (default 1).
+   **Live API** on AI Studio's rate-limit page), `LIVE_VOICE` (e.g. `'Puck'`), `LIVE_FPS` (default 1), `LIVE_INTERRUPT` (default `False`: Gemini always
+   finishes its answer and your microphone is paused while it speaks; `True`: talk over it to interrupt).
 
 **Run**
 

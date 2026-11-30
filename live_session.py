@@ -15,6 +15,9 @@ Settings in settings.py: LIVE_MODEL, LIVE_VOICE, LIVE_FPS, plus CAMERA / STREAM_
 LANGUAGE, CHAT_PROMPT, DISPLAY, MAX_RUNTIME (the same as live_camera.py).
 Needs GEMINI_API_KEY in .env.<KEYS> (a key from aistudio.google.com) and: pip install google-genai
 
+LIVE_INTERRUPT = False (default): Gemini always finishes its answer, and your microphone is paused
+while it speaks. True: you can talk over it to interrupt (use headphones, or it hears itself).
+
 Keys in the window:
     m      mute / unmute your microphone
     q/Esc  end the session
@@ -66,10 +69,18 @@ def jpeg_bytes(frame, max_side: int = 640, quality: int = 80) -> bytes:
 
 
 class LiveAudio:
-    """Microphone in (16 kHz) and speaker out (24 kHz) with sounddevice. Muted = nothing is sent."""
+    """Microphone in (16 kHz) and speaker out (24 kHz) with sounddevice. Muted = nothing is sent.
 
-    def __init__(self) -> None:
+    hold_mic_while_speaking: the microphone is not sent while Gemini's answer plays (and for a moment
+    after), so Gemini cannot hear its own voice from the speakers and cut itself off.
+    """
+
+    TAIL_S = 0.5                 # keep the microphone paused this long after the last sound
+
+    def __init__(self, hold_mic_while_speaking: bool = True) -> None:
         self.muted = False
+        self.hold = hold_mic_while_speaking
+        self._audio_ends = 0.0       # when the queued answer audio will have finished playing
         self._play: queue.Queue[bytes] = queue.Queue()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -79,7 +90,7 @@ class LiveAudio:
         sd = _sounddevice()
 
         def on_input(indata, frames, t, status) -> None:
-            if not self.muted:
+            if not self.muted and not self.speaking:
                 on_mic(bytes(indata))
 
         try:
@@ -102,7 +113,14 @@ class LiveAudio:
                 continue
             self._out.write(chunk)
 
+    @property
+    def speaking(self) -> bool:
+        """True while Gemini's answer is still playing (only when the microphone is held)."""
+        return self.hold and time.monotonic() < self._audio_ends + self.TAIL_S
+
     def play(self, audio: bytes) -> None:
+        seconds = len(audio) / (2 * SPEAKER_RATE)            # 16-bit mono
+        self._audio_ends = max(time.monotonic(), self._audio_ends) + seconds   # plays after what is queued
         self._play.put(audio)
 
     def clear(self) -> None:
@@ -112,6 +130,7 @@ class LiveAudio:
                 self._play.get_nowait()
         except queue.Empty:
             pass
+        self._audio_ends = 0.0
 
     def stop(self) -> None:
         self._stop.set()
@@ -217,6 +236,9 @@ def live_config(args):
         # dropping the oldest part of the conversation when it gets long.
         "context_window_compression": {"sliding_window": {}},
     }
+    if not args.live_interrupt:
+        # Gemini always finishes its answer: noise or its own voice from the speakers cannot cut it off.
+        config["realtime_input_config"] = {"activity_handling": types.ActivityHandling.NO_INTERRUPTION}
     if args.live_voice:
         config["speech_config"] = {"voice_config": {"prebuilt_voice_config": {"voice_name": args.live_voice}}}
     return config
@@ -338,7 +360,7 @@ def run_live(args, api_key: str, client=None, audio: LiveAudio | None = None) ->
     _, log_path = output_paths(LIVE_FOLDER, source)
     started = time.monotonic()
     turns = Turns(log_path, started)
-    audio = audio or LiveAudio()
+    audio = audio or LiveAudio(hold_mic_while_speaking=not args.live_interrupt)
     live = LiveSession(args, api_key, audio, turns, client)
 
     shown = f"video {os.path.basename(video_file)}" if video_file else f"camera {args.camera}"

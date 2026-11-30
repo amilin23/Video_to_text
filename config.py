@@ -55,6 +55,7 @@ DEFAULTS = {
     "live_model": "gemini-3.8-live",
     "live_voice": None,
     "live_fps": 1.0,
+    "live_interrupt": False,
 }
 
 

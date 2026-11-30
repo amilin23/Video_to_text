@@ -162,6 +162,10 @@ LIVE_VOICE = None
 # Camera frames sent to Gemini per second. More = sees movement better, but uses more tokens
 LIVE_FPS = 1.0
 
+# False = Gemini always finishes its answer; your microphone is paused while it speaks, so it
+# cannot hear itself through the speakers. True = you can talk over it to interrupt (needs headphones)
+LIVE_INTERRUPT = False
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
