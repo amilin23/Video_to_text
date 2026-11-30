@@ -285,6 +285,10 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         return client.answer(question, context["frames"], history, context["scene"], args.language,
                              args.chat_prompt, args.chat_max_tokens)
 
+    def ask_audio(wav, history, context):     # Option 2: the model hears the recording itself
+        return client.answer_audio(wav, context["frames"], history, context["scene"], args.language,
+                                   args.chat_prompt, args.chat_max_tokens, args.stt_keyterms)
+
     def speak(text):
         if eleven is None:
             raise VoiceError("No ElevenLabs key, so answers cannot be spoken.")
@@ -295,7 +299,8 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
     return VoiceChat(stt, speak, ask, usage=UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json")),
                      language=args.language, keyterms=args.stt_keyterms, speak=args.speak and eleven is not None,
                      daily_char_limit=args.daily_char_limit, max_speech_chars=args.max_speech_chars,
-                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn)
+                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn,
+                     ask_audio=ask_audio if args.audio_direct else None)
 
 
 def start_text_input(voice: VoiceChat, context) -> None:
@@ -483,7 +488,8 @@ def run_stream(args) -> None:
         frames = list(older) + ([latest.copy()] if latest is not None else [])
         return {"frames": frames, "scene": current.description if current else None}
 
-    voice = (make_voice(args, client, lambda entry: append_log_entry(log_out, started, entry))
+    voice = (make_voice(args, client,
+                        lambda entry: append_log_entry(log_out, started, {**entry, "audio_direct": args.audio_direct}))
              if args.voice else None)
 
     print(f"Stream mode: camera {args.camera}, model {args.model}. Recording to {video_out}\n"

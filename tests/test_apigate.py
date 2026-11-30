@@ -193,3 +193,29 @@ def test_answer_refreshes_an_expired_token_too():
     client, _ = make_client([FakeResponse(401), answer("ok")], token_responses=(token("old"), token("new")))
     assert client.answer("q", [FRAME])[0] == "ok"
     assert [kw["headers"]["Authorization"] for _, kw in client.session.calls] == ["Bearer old", "Bearer new"]
+
+
+# ------------------------------------------------ option 2: the question as audio
+
+def test_answer_audio_sends_frames_audio_and_reads_the_heard_question():
+    client, _ = make_client([answer('{"question": "Is the ONT on?", "answer": "Yes, its light is green."}')])
+    question, text, latency = client.answer_audio(b"RIFFwav", [FRAME, FRAME], history=[("Hi", "Hello.")],
+                                                  scene="A router.", keyterms=["ONT", "ONU"])
+    assert (question, text) == ("Is the ONT on?", "Yes, its light is green.") and latency >= 0
+    payload = chat_payload(client)
+    last = payload["messages"][-1]["content"]
+    assert [p["type"] for p in last] == ["text", "image_url", "image_url", "input_audio", "text"]
+    assert last[3]["input_audio"] == {"data": "UklGRndhdg==", "format": "wav"}    # base64 of b"RIFFwav"
+    assert "ONT, ONU" in last[-1]["text"] and '"question"' in last[-1]["text"]
+    assert [m["role"] for m in payload["messages"]] == ["system", "user", "assistant", "user"]
+
+
+def test_answer_audio_falls_back_to_the_whole_reply_without_json():
+    client, _ = make_client([answer("<think>hm</think> It is a router. ")])
+    assert client.answer_audio(b"wav", [FRAME])[:2] == ("(spoken question)", "It is a router.")
+
+
+def test_answer_audio_empty_reply_is_an_error():
+    client, _ = make_client([answer("  ")])
+    with pytest.raises(QwenError, match="no answer"):
+        client.answer_audio(b"wav", [FRAME])

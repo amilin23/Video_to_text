@@ -49,6 +49,12 @@ RESPONSE_FORMAT = (
     '"description": "1-2 sentences on what is happening"}'
 )
 
+# Option 2 (AUDIO_DIRECT = True): the question is sent as audio, the model hears it itself.
+AUDIO_FORMAT = (
+    "The question is in the audio clip. Reply with JSON only, no other text, in exactly this shape: "
+    '{"question": "the question exactly as you heard it", "answer": "your short spoken answer"}'
+)
+
 # Instructions for spoken conversations. The answer is read aloud by a text-to-speech
 # voice (billed per character), so it must be short, plain text. Override in settings (CHAT_PROMPT).
 CHAT_SYSTEM_PROMPT = (
@@ -299,6 +305,68 @@ class QwenClient:
         if not text:
             raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
         return text, latency
+
+    def answer_audio(
+        self,
+        wav: bytes,
+        frames: Sequence[np.ndarray],
+        history: Sequence[tuple[str, str]] = (),
+        scene: str | None = None,
+        language: str = "auto",
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        keyterms: Sequence[str] = (),
+    ) -> tuple[str, str, float]:
+        """Option 2: the recorded question (audio) + frames in ONE request.
+        Returns (question as heard, answer, seconds)."""
+        system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        for past_question, past_answer in history:
+            messages += [{"role": "user", "content": past_question},
+                         {"role": "assistant", "content": past_answer}]
+
+        if frames:
+            intro = ("Here is the current view from the camera." if len(frames) == 1 else
+                     f"Here are the {len(frames)} most recent camera frames, oldest first.")
+        else:
+            intro = "No camera image is available right now."
+        if scene:
+            intro += f" Automatic description of the video so far: {scene!r}."
+        content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+        for frame in frames:
+            content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
+        content.append({"type": "input_audio",
+                        "input_audio": {"data": base64.b64encode(wav).decode("ascii"), "format": "wav"}})
+        rule = AUDIO_FORMAT
+        if keyterms:     # replaces STT_KEYTERMS: helps the model hear technical words
+            rule += f" Technical words you may hear: {', '.join(keyterms)}."
+        content.append({"type": "text", "text": rule})
+        messages.append({"role": "user", "content": content})
+
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": (max_tokens or self.max_tokens) + 100,   # room for the heard question too
+            "temperature": self.temperature,
+            **self.extra_body,
+        }
+        text, latency = self._complete(payload)
+
+        reply = text.rsplit("</think>", 1)[1] if "</think>" in text else text
+        question = answer = ""
+        start, end = reply.find("{"), reply.rfind("}")
+        if start != -1 and end > start:
+            try:
+                data = json.loads(reply[start:end + 1])
+                question = str(data.get("question") or "").strip()
+                answer = str(data.get("answer") or "").strip()
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        if not answer:
+            answer = reply.strip()            # the model ignored the JSON format: use the whole reply
+        if not answer:
+            raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
+        return question or "(spoken question)", answer, latency
 
     def analyze(
         self,

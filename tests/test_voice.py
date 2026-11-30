@@ -486,3 +486,27 @@ def test_whisper_errors_say_what_to_do(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=blocked))
     with pytest.raises(VoiceError, match="huggingface.co.*WHISPER_MODEL"):
         WhisperTranscriber("small")
+
+
+def test_audio_direct_skips_speech_to_text():
+    heard = []
+
+    def ask_audio(wav, history, context):
+        heard.append((wav, list(history), context))
+        return "Is the ONT on?", "Yes.", 0.7
+
+    chat = make_chat(ask_audio=ask_audio)
+    talk(chat)
+    assert chat.error is None and chat.stt.calls == []                  # no transcription at all
+    assert heard == [(b"wav", [], "ctx")] and chat.asked == []
+    assert (chat.question, chat.answer) == ("Is the ONT on?", "Yes.")
+    assert chat.history[-1] == ("Is the ONT on?", "Yes.") and chat.spoken == ["Yes."]
+    entry = chat.turns[0]
+    assert "stt_s" not in entry and entry["llm_s"] == 0.7 and "to_first_audio_s" in entry
+
+
+def test_typed_questions_still_use_the_text_path_with_audio_direct():
+    chat = make_chat(ask_audio=lambda wav, history, context: ("x", "y", 0.1))
+    assert chat.ask_text("What is this?", "ctx")
+    chat.wait(5)
+    assert chat.asked[0][0] == "What is this?" and chat.answer == "Answer to What is this?"

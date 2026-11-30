@@ -99,7 +99,7 @@ def test_stream_with_voice_logs_the_question_with_the_camera_frames(tmp_path, mo
 
     monkeypatch.setattr(live_camera, "make_voice", fake_make_voice)
     args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
-                           no_display=True, max_runtime=3, voice=True, chat_frames=2)
+                           no_display=True, max_runtime=3, voice=True, chat_frames=2, audio_direct=False)
     live_camera.run_stream(args)
 
     assert len(contexts) == 1

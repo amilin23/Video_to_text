@@ -317,7 +317,8 @@ class VoiceChat:
     def __init__(self, stt, tts: Callable[[str], Iterator[bytes]], ask: Callable, recorder=None, speaker=None,
                  usage: UsageTracker | None = None, *, language: str = "auto", keyterms: Iterable[str] = (),
                  speak: bool = True, daily_char_limit: int = 0, max_speech_chars: int = 300,
-                 max_record_s: float = 15, history_turns: int = 4, on_turn: Callable[[dict], None] | None = None) -> None:
+                 max_record_s: float = 15, history_turns: int = 4, on_turn: Callable[[dict], None] | None = None,
+                 ask_audio: Callable | None = None) -> None:
         self.stt, self.tts, self.ask = stt, tts, ask
         self.recorder = recorder or Recorder()
         self.speaker = speaker or Speaker()
@@ -328,6 +329,7 @@ class VoiceChat:
         self.max_record_s = max_record_s
         self.history: deque[tuple[str, str]] = deque(maxlen=max(history_turns, 0))
         self.on_turn = on_turn
+        self.ask_audio = ask_audio        # Option 2: (wav, history, context) -> (question heard, answer, seconds)
         self.state = "idle"
         self.question = self.answer = self.error = self.notice = None
         self._thread: threading.Thread | None = None
@@ -423,16 +425,22 @@ class VoiceChat:
     def _run(self, wav: bytes | None, question: str | None, context) -> None:
         entry: dict = {"type": "voice", "language": self.language}
         try:
-            if wav is not None:
-                t = time.monotonic()
-                question = self.stt.transcribe(wav, self.language, self.keyterms)
-                entry["stt_s"] = round(time.monotonic() - t, 2)
-                if not question:
-                    raise VoiceError("Didn't catch that: no speech was heard. Try again a bit closer or louder.")
-            self.question = question
-            print(f"\nYou asked: {question}", flush=True)
-            self.state = "thinking"
-            answer, llm_s = self.ask(question, list(self.history), context)
+            if wav is not None and self.ask_audio is not None:    # Option 2: no speech-to-text
+                self.state = "thinking"
+                question, answer, llm_s = self.ask_audio(wav, list(self.history), context)
+                self.question = question
+                print(f"\nYou asked: {question}", flush=True)
+            else:                                                  # the normal way: speech-to-text first
+                if wav is not None:
+                    t = time.monotonic()
+                    question = self.stt.transcribe(wav, self.language, self.keyterms)
+                    entry["stt_s"] = round(time.monotonic() - t, 2)
+                    if not question:
+                        raise VoiceError("Didn't catch that: no speech was heard. Try again a bit closer or louder.")
+                self.question = question
+                print(f"\nYou asked: {question}", flush=True)
+                self.state = "thinking"
+                answer, llm_s = self.ask(question, list(self.history), context)
             entry["llm_s"] = round(llm_s, 2)
             self.answer = answer
             self.history.append((question, answer))

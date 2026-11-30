@@ -145,6 +145,10 @@ CHAT_MAX_TOKENS = 250
 # no lists, says so when unsure).
 CHAT_PROMPT = None
 
+# Option 2 test: True = the recorded question goes straight to the model as audio (no speech-to-text).
+# Needs a model that accepts audio, e.g. Gemini (KEYS = 'gemini'). Qwen-VL does not.
+AUDIO_DIRECT = False
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
