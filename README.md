@@ -164,6 +164,8 @@ python live_camera.py
 
 To process only one video in batch mode, set `VIDEO = 'sample_office.mp4'` in `settings.py`.
 To use a second webcam in stream mode, set `CAMERA = 1`.
+To ask questions with **V** about a recorded video, use stream mode with `STREAM_VIDEO = 'sample_office.mp4'`:
+the video plays in the window at normal speed instead of the webcam (batch mode has no window, so no V).
 
 Each run creates new files, so earlier results are never overwritten. The saved videos have no sound.
 
@@ -248,6 +250,7 @@ voice question adds one line with `"type": "voice"`:
 | `KEYS` | `'private'` = own provider (`.env.private`), `'public'` = TM APIGate (`.env.public`) |
 | `VIDEO` | Batch: `None` = every video in `videos/`, or one file name |
 | `CAMERA` | Stream: webcam number (default 0) |
+| `STREAM_VIDEO` | Stream: `None` = webcam, or a video in `videos/` to play instead (V works on it) |
 | `MODEL` | Override `QWEN_MODEL` from the credentials file |
 | `INTERVAL` | Batch: seconds per analysed piece. Stream: seconds between analyses, 0 = only on Space (default 3) |
 | `FRAMES` | Frames sent per analysis (default 4) |

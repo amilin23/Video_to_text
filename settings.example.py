@@ -22,6 +22,10 @@ KEYS = 'private'
 # Stream mode: which webcam. 0 = default webcam, 1 = second camera
 CAMERA = 0
 
+# Stream mode: play a video file instead of the webcam, so you can ask about it with V.
+# None = webcam, or a file name in videos/, e.g. 'sample_office.mp4' (or a full path)
+STREAM_VIDEO = None
+
 # Batch mode: None = every video in the videos/ folder,
 # or one file name in videos/, e.g. 'sample_office.mp4' (or a full path)
 VIDEO = None
