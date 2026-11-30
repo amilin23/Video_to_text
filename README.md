@@ -318,6 +318,9 @@ camera ──► Qwen description every few seconds ──► sent to the agent 
    updates describing what the camera sees. Answer questions about the view in one to three short
    sentences. If the camera updates don't show it, say so."*
 5. Copy the **agent ID** into `.env.private`: `ELEVENLABS_AGENT_ID=...`
+   If the dashboard's LLM page doesn't work, do step 2 with the API instead: put the agent ID in
+   `.env.private`, then run `python setup_agent.py` (it saves the Qwen key as a secret and sets the agent's
+   LLM to Custom LLM; the rest of the agent stays as it is).
 6. The ElevenLabs API key needs the **ElevenLabs Agents** permission as well (edit the key on elevenlabs.io).
 
 **Run**
