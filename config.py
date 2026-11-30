@@ -102,8 +102,8 @@ def parse_args() -> SimpleNamespace:
                 values[key] = value
 
     keys = (getattr(user, "KEYS", None) or "private").strip().lower()
-    if keys not in ("private", "public"):
-        sys.exit(f"KEYS in settings.py must be 'private' or 'public', not {keys!r}.")
+    if keys not in ("private", "public", "gemini"):
+        sys.exit(f"KEYS in settings.py must be 'private', 'public' or 'gemini' , not {keys!r}.")
     env_file = os.path.join(HERE, f".env.{keys}")
     if not os.path.isfile(env_file):
         sys.exit(f"{env_file} not found. Copy .env.{keys}.example to .env.{keys} and fill it in.")
@@ -144,7 +144,7 @@ def parse_args() -> SimpleNamespace:
                     ("QWEN_BASE_URL", args.base_url),
                     ("QWEN_MODEL", args.model))
         
-    if keys == "private" and args.base_url:
+    if keys != "public" and args.base_url:
         args.endpoint = args.base_url.rstrip("/") + "/chat/completions"
 
     missing = [name for name, value in required if not value]
