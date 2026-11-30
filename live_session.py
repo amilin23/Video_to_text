@@ -250,6 +250,9 @@ class LiveSession:
         except Exception as exc:              # shown on screen and in the terminal
             self.error = str(exc)
             print(f"Live session error: {exc}", file=sys.stderr, flush=True)
+            if "HTTP 404" in str(exc) or "HTTP 403" in str(exc):
+                print("The Gemini Live address could not be opened. On a company network, WebSockets may be "
+                      "blocked: try another network (e.g. a phone hotspot).", file=sys.stderr, flush=True)
             self.turns.write({"type": "error", "error": str(exc)})
         finally:
             self.stopping.set()
@@ -258,7 +261,9 @@ class LiveSession:
         from google import genai
         from google.genai import types
 
-        client = self.client or genai.Client(api_key=self.api_key)
+        # The Live API's WebSocket address includes the API version: pin it so a newer SDK
+        # default cannot point at an address that does not exist (HTTP 404).
+        client = self.client or genai.Client(api_key=self.api_key, http_options={"api_version": "v1beta"})
         loop = asyncio.get_running_loop()
         mic: asyncio.Queue[bytes] = asyncio.Queue(maxsize=50)
 
