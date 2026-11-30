@@ -325,7 +325,8 @@ python live_session.py
 ```
 
 Just talk; **use headphones**, otherwise Gemini hears itself. Keys: **M** mute your microphone, **Q** / **Esc**
-end. `STREAM_VIDEO` works here too. Each turn is logged in `results_live/<source>_<time>.jsonl` with what
+end. `STREAM_VIDEO` works here too. The window is recorded to `results_live/<source>_<time>.mp4` (no sound),
+and each turn is logged in `results_live/<source>_<time>.jsonl` with what
 you said, what Gemini said, and `after_speech_s` (from the last word Gemini heard from you to the first
 sound of its answer). The camera and microphone go to Google the whole time the session is open, and
 the Live API counts tokens per minute: keep `LIVE_FPS` low.

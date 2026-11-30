@@ -38,8 +38,8 @@ from collections import deque
 import cv2
 
 from config import HERE, VIDEO_FOLDER, output_paths, parse_args
-from live_camera import append_log, draw_overlay, fmt_time
-from qwen_client import LANGUAGE_HINTS
+from live_camera import append_log, draw_overlay, fmt_time, open_writer
+from qwen_client import LANGUAGE_HINTS, Analysis
 from voice import VoiceError, _sounddevice
 
 WINDOW = "Gemini Live"
@@ -357,15 +357,23 @@ def open_source(args):
 def run_live(args, api_key: str, client=None, audio: LiveAudio | None = None) -> None:
     cap, video_file, play_fps = open_source(args)
     source = os.path.splitext(os.path.basename(video_file))[0] if video_file else f"webcam{args.camera}"
-    _, log_path = output_paths(LIVE_FOLDER, source)
+    video_out, log_path = output_paths(LIVE_FOLDER, source)
     started = time.monotonic()
+    # The window (camera + what was said) is recorded by the clock, like live_camera.py's stream mode,
+    # so the saved video plays back at real speed. It has no sound.
+    rec_fps = cap.get(cv2.CAP_PROP_FPS)
+    rec_fps = rec_fps if 1 <= rec_fps <= 60 else 20.0
+    writer = None
+    written = 0
+    rec_start = 0.0
+    caption = Analysis([], "Live with Gemini: it hears you and sees this camera.", 0.0, "")
     turns = Turns(log_path, started)
     audio = audio or LiveAudio(hold_mic_while_speaking=not args.live_interrupt)
     live = LiveSession(args, api_key, audio, turns, client)
 
     shown = f"video {os.path.basename(video_file)}" if video_file else f"camera {args.camera}"
     print(f"Live session: {shown}, model {args.live_model}, about {args.live_fps:g} frame(s) a second.\n"
-          f"Log: {log_path}\nJust talk (use headphones). "
+          f"Recording to {video_out}\nJust talk (use headphones). "
           + ("m = mute mic, q = quit." if not args.no_display else "Ctrl+C to stop."), flush=True)
     live.start()
 
@@ -387,17 +395,27 @@ def run_live(args, api_key: str, client=None, audio: LiveAudio | None = None) ->
                 live.latest_jpeg = jpeg_bytes(frame, args.max_side)
                 last_jpeg = now
 
+            if live.error:
+                status, color = f"Error: {live.error[:80]}", (0, 0, 255)
+            elif live.connected.is_set():
+                status, color = f"LIVE {fmt_time(now - started)}  {args.live_model}", (0, 255, 0)
+            else:
+                status, color = "Connecting to Gemini Live...", (0, 255, 255)
+            mic = "mic MUTED (m)" if audio.muted else ("Gemini speaking" if audio.speaking else "mic on: just talk")
+            display = frame.copy()
+            draw_overlay(display, caption, status, color, list(turns.lines) or None, mic,
+                         (0, 0, 255) if audio.muted else (0, 255, 0))
+
+            # Record what is on screen
+            if writer is None:
+                writer = open_writer(video_out, rec_fps, display)
+                rec_start = now
+            due_frames = int((now - rec_start) * rec_fps) + 1
+            while written < due_frames:
+                writer.write(display)
+                written += 1
+
             if not args.no_display:
-                if live.error:
-                    status, color = f"Error: {live.error[:80]}", (0, 0, 255)
-                elif live.connected.is_set():
-                    status, color = f"LIVE {fmt_time(now - started)}  {args.live_model}", (0, 255, 0)
-                else:
-                    status, color = "Connecting to Gemini Live...", (0, 255, 255)
-                mic = "mic MUTED (m)" if audio.muted else "mic on: just talk"
-                display = frame.copy()
-                draw_overlay(display, None, status, color, list(turns.lines) or None, mic,
-                             (0, 0, 255) if audio.muted else (0, 255, 0))
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
                 char = chr(key).lower() if 0 < key < 128 else ""
@@ -416,11 +434,13 @@ def run_live(args, api_key: str, client=None, audio: LiveAudio | None = None) ->
         live.stop()
         turns.finish()                                  # keep a half-finished turn
         turns.write({"type": "end", "frames_sent": live.frames_sent})
+        if writer is not None:
+            writer.release()
         if not args.no_display:
             cv2.destroyAllWindows()
     if live.error:
         print(f"Live session error: {live.error}", file=sys.stderr)
-    print(f"Saved {log_path}", flush=True)
+    print(f"Saved {video_out}\n      {log_path}", flush=True)
 
 
 def main() -> None:

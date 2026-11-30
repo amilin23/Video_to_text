@@ -12,6 +12,8 @@ from google.genai import types
 
 import live_session
 
+RealCapture = cv2.VideoCapture          # the tests replace cv2.VideoCapture with a fake camera
+
 
 def message(**content):
     return types.LiveServerMessage(server_content=types.LiveServerContent(**content))
@@ -26,6 +28,7 @@ class FakeAudio:
     def __init__(self):
         self.muted, self.played, self.cleared, self.started, self.stopped = False, [], 0, False, False
         self.on_mic = None
+        self.speaking = False
 
     def start(self, on_mic):
         self.started, self.on_mic = True, on_mic
@@ -165,3 +168,9 @@ def test_live_session_streams_mic_and_frames_and_logs_the_turn(tmp_path, monkeyp
     turn = next(e for e in entries if e["type"] == "turn")
     assert turn["question"] == "Hello?" and turn["answer"] == "Hi, I can see a desk."
     assert entries[-1]["type"] == "end" and entries[-1]["frames_sent"] >= 1
+
+    video = next((tmp_path / "results_live").glob("webcam0_*.mp4"))       # the window was recorded
+    cap = RealCapture(str(video))
+    seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    assert 1.2 <= seconds <= 2.5                                         # real speed (about 1.5 s)
