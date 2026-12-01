@@ -1,5 +1,11 @@
 """Voice conversation: microphone -> speech-to-text -> Qwen -> text-to-speech -> speaker.
 
+Two ways to ask (LISTEN in settings.py):
+    'always'  RealtimeListener streams the microphone to ElevenLabs realtime speech-to-text the whole
+              time; when you stop talking the question is sent by itself (no key to press)
+    'key'     press V, speak, press V (Recorder + one speech-to-text request per question)
+With STREAM_ANSWER the answer is spoken sentence by sentence while Qwen is still writing it.
+
 Speech-to-text and text-to-speech use ElevenLabs (ELEVENLABS_API_KEY in .env). The spoken answer
 is streamed as raw 16-bit audio and played while it arrives, so FFmpeg is not needed. Needs the
 sounddevice package for the microphone and speaker.
@@ -10,12 +16,15 @@ to MAX_SPEECH_CHARS, and a daily character limit switches speech off for the res
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
+import queue
 import re
 import threading
 import time
+import urllib.parse
 import wave
 from collections import deque
 from datetime import date
@@ -60,6 +69,26 @@ def speech_text(text: str, max_chars: int) -> str:
         text = cut[:ends[-1]] if ends else cut[:cut.rfind(" ")] if " " in cut else cut
         text = text.strip()
     return text
+
+
+_SENTENCE_END = re.compile(r"[.!?\u3002](?:[\"')\]]*)\s+|\n+")
+
+
+def split_sentences(text: str, min_chars: int = 12) -> tuple[list[str], str]:
+    """Split finished sentences off the front of text that is still being written.
+
+    Returns (finished sentences, the unfinished rest). A sentence only counts as finished once a
+    space or line break follows its full stop, so "3.5" or "e.g." mid-sentence is not cut. Very short
+    pieces ("Yes.") are kept with the next one unless they are all there is.
+    """
+    sentences: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        piece = text[start:m.end()].strip()
+        if len(piece) >= min_chars or (piece and not sentences and m.end() == len(text)):
+            sentences.append(piece)
+            start = m.end()
+    return sentences, text[start:]
 
 
 # ------------------------------------------------------------------ ElevenLabs
@@ -317,7 +346,8 @@ class VoiceChat:
     def __init__(self, stt, tts: Callable[[str], Iterator[bytes]], ask: Callable, recorder=None, speaker=None,
                  usage: UsageTracker | None = None, *, language: str = "auto", keyterms: Iterable[str] = (),
                  speak: bool = True, daily_char_limit: int = 0, max_speech_chars: int = 300,
-                 max_record_s: float = 15, history_turns: int = 4, on_turn: Callable[[dict], None] | None = None) -> None:
+                 max_record_s: float = 15, history_turns: int = 4, on_turn: Callable[[dict], None] | None = None,
+                 ask_stream: Callable | None = None) -> None:
         self.stt, self.tts, self.ask = stt, tts, ask
         self.recorder = recorder or Recorder()
         self.speaker = speaker or Speaker()
@@ -328,6 +358,10 @@ class VoiceChat:
         self.max_record_s = max_record_s
         self.history: deque[tuple[str, str]] = deque(maxlen=max(history_turns, 0))
         self.on_turn = on_turn
+        # ask_stream(question, history, context) -> iterator of text pieces: speak while it writes
+        self.ask_stream = ask_stream
+        self._cut_speech = threading.Event()
+        self._spoke_until = 0.0
         self.state = "idle"
         self.question = self.answer = self.error = self.notice = None
         self._thread: threading.Thread | None = None
@@ -338,6 +372,15 @@ class VoiceChat:
     @property
     def busy(self) -> bool:
         return self.state != "idle"
+
+    @property
+    def recently_spoke(self) -> bool:
+        """True while an answer is playing and for half a second after (so the mic won't hear it)."""
+        return self.state == "speaking" or time.monotonic() < self._spoke_until + 0.5
+
+    def _stop_speech(self) -> None:
+        self._cut_speech.set()
+        self.speaker.stop()
 
     def status(self) -> str:
         """Short text for the on-screen status line."""
@@ -350,19 +393,19 @@ class VoiceChat:
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
         if self.muted:
-            self.speaker.stop()
+            self._stop_speech()
         return self.muted
 
     def interrupt(self) -> None:
         if self.state == "speaking":
-            self.speaker.stop()
+            self._stop_speech()
 
     def toggle(self, context=None) -> None:
         """The talk key: start listening / stop and answer / interrupt the answer and listen."""
         with self._lock:
             state = self.state
         if state == "speaking":
-            self.speaker.stop()
+            self._stop_speech()
             self.wait(2)                         # let the speaking thread finish
             state = "idle"
         if state == "idle":
@@ -396,7 +439,7 @@ class VoiceChat:
             self._thread.join(timeout)
 
     def close(self) -> None:
-        self.speaker.stop()
+        self._stop_speech()
         if self.state == "listening":
             self.recorder.stop()
             self.state = "idle"
@@ -413,6 +456,7 @@ class VoiceChat:
         self._start(wav, None, context)
 
     def _start(self, wav: bytes | None, question: str | None, context) -> None:
+        self._cut_speech.clear()
         self.state = "transcribing" if wav is not None else "thinking"
         if wav is None:
             self._released = time.monotonic()
@@ -432,13 +476,19 @@ class VoiceChat:
             self.question = question
             print(f"\nYou asked: {question}", flush=True)
             self.state = "thinking"
-            answer, llm_s = self.ask(question, list(self.history), context)
-            entry["llm_s"] = round(llm_s, 2)
-            self.answer = answer
-            self.history.append((question, answer))
-            print(f"Answer:    {answer}", flush=True)
-            entry.update(question=question, answer=answer)
-            self._speak(answer, entry)
+            if self.ask_stream is not None:              # speak sentence by sentence while it writes
+                answer = self._answer_streaming(question, context, entry)
+                self.history.append((question, answer))
+                print(f"Answer:    {answer}", flush=True)
+                entry.update(question=question, answer=answer)
+            else:
+                answer, llm_s = self.ask(question, list(self.history), context)
+                entry["llm_s"] = round(llm_s, 2)
+                self.answer = answer
+                self.history.append((question, answer))
+                print(f"Answer:    {answer}", flush=True)
+                entry.update(question=question, answer=answer)
+                self._speak(answer, entry)
         except Exception as exc:                     # shown on screen; the video keeps running
             entry["error"] = str(exc)
             self._fail(exc)
@@ -470,6 +520,300 @@ class VoiceChat:
             self._fail(exc)
         if self._first_audio is not None:
             entry["to_first_audio_s"] = round(self._first_audio - self._released, 2)
+        self._spoke_until = time.monotonic()
 
     def _mark_first_audio(self) -> None:
         self._first_audio = time.monotonic()
+        self.state = "speaking"
+
+    # ---- streamed answers: speak the first sentence while the model is still writing the rest
+
+    def _answer_streaming(self, question: str, context, entry: dict) -> str:
+        started = time.monotonic()
+        pieces = self.ask_stream(question, list(self.history), context)   # raises if the request fails
+        entry["spoken_chars"] = 0
+        sentences: queue.Queue[str | None] = queue.Queue()
+        player = None
+        if not self.muted:
+            self._first_audio = None
+            player = threading.Thread(target=self._play_sentences, args=(sentences, entry), daemon=True)
+            player.start()
+        text = pending = ""
+        more = player is not None                         # False once the spoken part is complete
+        try:
+            for piece in pieces:
+                if not text:
+                    entry["first_text_s"] = round(time.monotonic() - started, 2)
+                text += piece
+                self.answer = text.strip()                # the answer grows on screen
+                if more:
+                    pending += piece
+                    ready, pending = split_sentences(pending)
+                    for sentence in ready:
+                        if not self._queue_sentence(sentence, sentences, entry):
+                            more = False
+                            break
+            entry["llm_s"] = round(time.monotonic() - started, 2)
+            if more and pending.strip():
+                self._queue_sentence(pending, sentences, entry)
+        finally:
+            if player is not None:
+                sentences.put(None)
+                player.join()
+        answer = text.strip()
+        if not answer:
+            raise VoiceError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
+        self.answer = answer
+        return answer
+
+    def _queue_sentence(self, sentence: str, sentences: queue.Queue, entry: dict) -> bool:
+        """Hand one sentence to the speaker. Returns False when nothing more should be spoken."""
+        if self._cut_speech.is_set():
+            return False
+        text = speech_text(sentence, 0)
+        if not text:
+            return True
+        room = self.max_speech_chars - entry["spoken_chars"] if self.max_speech_chars else None
+        if room is not None and len(text) > room:
+            text = speech_text(text, room) if entry["spoken_chars"] == 0 else ""   # cut at a sentence
+            if not text:
+                return False
+        limit = self.daily_char_limit
+        if limit and self.usage.used_today() + len(text) > limit:
+            self.notice = f"Daily speech limit reached ({limit} characters): answers are shown, not spoken."
+            entry["skipped"] = "daily limit"
+            print(self.notice, flush=True)
+            return False
+        self.usage.add(len(text))                         # billed when generated, even if cut off
+        entry["spoken_chars"] += len(text)
+        sentences.put(text)
+        return room is None or len(text) < room
+
+    def _play_sentences(self, sentences: queue.Queue, entry: dict) -> None:
+        """Speaker side: turn each sentence into speech as it arrives and play it without gaps.
+
+        A second thread fetches the audio of the next sentence while the current one plays.
+        """
+        audio: queue.Queue[bytes | None] = queue.Queue()
+
+        def fetch() -> None:
+            ended = False                                 # True once the writer's end mark was read
+            try:
+                while True:
+                    sentence = sentences.get()
+                    if sentence is None:
+                        ended = True
+                        break
+                    if self._cut_speech.is_set():
+                        break
+                    for chunk in self.tts(sentence):
+                        if self._cut_speech.is_set():
+                            break
+                        audio.put(chunk)
+            except VoiceError as exc:                     # the answer is still on screen
+                entry["error"] = f"speech failed: {exc}"
+                self._fail(exc)
+                self._cut_speech.set()
+            finally:
+                audio.put(None)
+                while not ended and sentences.get() is not None:   # read up to the writer's end mark
+                    pass
+
+        fetcher = threading.Thread(target=fetch, daemon=True)
+        fetcher.start()
+
+        def chunks() -> Iterator[bytes]:
+            while (chunk := audio.get()) is not None:
+                yield chunk
+
+        try:
+            self.speaker.play(chunks(), on_first_audio=self._mark_first_audio)
+        except VoiceError as exc:
+            entry["error"] = f"speech failed: {exc}"
+            self._fail(exc)
+            self._cut_speech.set()
+        fetcher.join(5)
+        if self._first_audio is not None:
+            entry["to_first_audio_s"] = round(self._first_audio - self._released, 2)
+        self._spoke_until = time.monotonic()
+
+
+# ------------------------------------------------------------------ always listening
+
+REALTIME_STT_URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
+REALTIME_STT_MODEL = "scribe_v2_realtime"
+LISTEN_RATE = 16000                       # 16-bit mono PCM, 16 kHz
+LISTEN_BLOCK = 1600                       # 100 ms of audio per message
+REALTIME_ERRORS = {"error", "auth_error", "quota_exceeded", "rate_limited", "input_error",
+                   "invalid_request", "transcriber_error", "resource_exhausted", "queue_overflow",
+                   "session_time_limit_exceeded", "chunk_size_exceeded", "unaccepted_terms",
+                   "commit_throttled"}
+
+
+class RealtimeListener:
+    """Always listening: the microphone streams to ElevenLabs realtime speech-to-text over one open
+    connection (a WebSocket), and the words are transcribed while you speak. When you pause, the
+    server decides the sentence is finished and on_question(text) is called. No key to press.
+
+    hold() -> True while the answer is being worked on or spoken: the microphone is not sent then,
+    so the speakers' sound is never taken for a new question. paused = the user paused listening.
+    """
+
+    def __init__(self, api_key: str, on_question: Callable[[str], None], *,
+                 on_speech_start: Callable[[], None] | None = None, hold: Callable[[], bool] | None = None,
+                 language: str = "auto", keyterms: Iterable[str] = (), silence_s: float = 0.6,
+                 model: str = REALTIME_STT_MODEL, connect=None, url: str = REALTIME_STT_URL) -> None:
+        if not api_key:
+            raise VoiceError("Always listening needs ELEVENLABS_API_KEY in .env.")
+        self.api_key, self.on_question = api_key, on_question
+        self.on_speech_start, self.hold = on_speech_start, hold
+        self.language, self.model, self.base_url = language, model, url
+        # Realtime keyterms: at most 50, each at most 20 characters
+        self.keyterms = [t for t in keyterms if t and len(t) <= 20][:50]
+        self.silence_s = min(max(silence_s, 0.3), 3.0)
+        self._connect = connect
+        self.paused = False
+        self.ready = False
+        self.partial = ""                  # what is being said right now
+        self.error: str | None = None
+        self._in_speech = False
+        self._audio: queue.Queue[bytes] = queue.Queue(maxsize=100)
+        self._stop = threading.Event()
+        self._ws = None
+        self._mic = None
+        self._threads: list[threading.Thread] = []
+
+    def url(self) -> str:
+        params = [("model_id", self.model), ("audio_format", f"pcm_{LISTEN_RATE}"),
+                  ("commit_strategy", "vad"), ("vad_silence_threshold_secs", str(self.silence_s))]
+        if self.language and self.language != "auto":
+            params.append(("language_code", self.language))
+        params += [("keyterms", term) for term in self.keyterms]
+        return f"{self.base_url}?{urllib.parse.urlencode(params)}"
+
+    def start(self) -> None:
+        connect = self._connect
+        if connect is None:
+            try:
+                from websockets.sync.client import connect
+            except ImportError as exc:
+                raise VoiceError("Always listening needs the websockets package: pip install websockets") from exc
+        try:
+            self._ws = connect(self.url(), additional_headers={"xi-api-key": self.api_key}, open_timeout=15)
+        except Exception as exc:
+            raise VoiceError(f"Could not open ElevenLabs realtime speech-to-text: {exc}") from exc
+        sd = _sounddevice()
+        try:
+            self._mic = sd.RawInputStream(samplerate=LISTEN_RATE, channels=1, dtype="int16",
+                                          blocksize=LISTEN_BLOCK, callback=self._on_audio)
+            self._mic.start()
+        except Exception as exc:
+            self.stop()
+            raise VoiceError(f"Could not open the microphone: {exc}. Check Windows Settings > Privacy > "
+                             "Microphone.") from exc
+        self._threads = [threading.Thread(target=self._send_loop, daemon=True),
+                         threading.Thread(target=self._receive_loop, daemon=True)]
+        for thread in self._threads:
+            thread.start()
+
+    @property
+    def held(self) -> bool:
+        return self.paused or bool(self.hold and self.hold())
+
+    def status(self) -> str:
+        if self.error:
+            return f"Listening stopped: {self.error[:60]}"
+        if self.paused:
+            return "Listening paused  [v] to resume"
+        if self.partial:
+            return f"Hearing: {self.partial[-60:]}"
+        return "LISTENING: just talk" if self.ready else "Connecting the microphone..."
+
+    def _on_audio(self, indata, frames, t, status) -> None:
+        if self._stop.is_set() or self.held:
+            return
+        data = bytes(indata)
+        try:
+            self._audio.put_nowait(data)
+        except queue.Full:                 # the connection fell behind: drop the oldest audio
+            try:
+                self._audio.get_nowait()
+            except queue.Empty:
+                pass
+            self._audio.put_nowait(data)
+
+    def _send_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                chunk = self._audio.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            message = {"message_type": "input_audio_chunk", "audio_base_64": base64.b64encode(chunk).decode("ascii"),
+                       "commit": False, "sample_rate": LISTEN_RATE}
+            try:
+                self._ws.send(json.dumps(message))
+            except Exception as exc:
+                self._failed(f"connection lost ({exc})")
+                return
+
+    def _receive_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                raw = self._ws.recv(timeout=0.5)
+            except TimeoutError:
+                continue
+            except Exception as exc:
+                if not self._stop.is_set():
+                    self._failed(f"connection closed ({exc})")
+                return
+            try:
+                self.handle(json.loads(raw))
+            except ValueError:
+                continue
+
+    def handle(self, message: dict) -> None:
+        """One message from the server."""
+        kind = message.get("message_type")
+        if kind == "session_started":
+            self.ready = True
+        elif kind == "partial_transcript":
+            text = str(message.get("text") or "").strip()
+            if text and not self._in_speech:
+                self._in_speech = True
+                if self.on_speech_start:
+                    self.on_speech_start()
+            self.partial = text
+        elif kind == "committed_transcript":
+            text = str(message.get("text") or "").strip()
+            self._in_speech, self.partial = False, ""
+            if text:
+                self.on_question(text)
+        elif kind in REALTIME_ERRORS:
+            detail = message.get("error") or message.get("message") or kind
+            if kind in ("commit_throttled", "rate_limited", "queue_overflow"):
+                print(f"Speech-to-text: {detail}", flush=True)       # passing: keep listening
+            else:
+                self._failed(str(detail))
+
+    def _failed(self, why: str) -> None:
+        if self.error is None:
+            self.error = why
+            print(f"Always listening stopped: {why}", flush=True)
+        self._stop.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._mic is not None:
+            try:
+                self._mic.stop()
+                self._mic.close()
+            except Exception:
+                pass
+            self._mic = None
+        if self._ws is not None:
+            try:
+                self._ws.close()
+            except Exception:
+                pass
+        for thread in self._threads:
+            thread.join(2)

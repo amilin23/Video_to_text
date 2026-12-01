@@ -37,7 +37,8 @@ import numpy as np
 
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
 from config import BATCH_FOLDER, STREAM_FOLDER, VIDEO_FOLDER, batch_inputs, output_paths, parse_args
-from voice import ElevenLabs, UsageTracker, VoiceChat, VoiceError, WhisperTranscriber, require_audio
+from voice import (ElevenLabs, RealtimeListener, UsageTracker, VoiceChat, VoiceError, WhisperTranscriber,
+                   require_audio)
 
 WINDOW = "Qwen live camera"
 
@@ -283,7 +284,11 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
 
     def ask(question, history, context):
         return client.answer(question, context["frames"], history, context["scene"], args.language,
-                             args.chat_prompt, args.chat_max_tokens)
+                             args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"))
+
+    def ask_stream(question, history, context):     # STREAM_ANSWER: the answer arrives in pieces
+        return client.answer_stream(question, context["frames"], history, context["scene"], args.language,
+                                    args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"))
 
     def speak(text):
         if eleven is None:
@@ -295,7 +300,27 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
     return VoiceChat(stt, speak, ask, usage=UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json")),
                      language=args.language, keyterms=args.stt_keyterms, speak=args.speak and eleven is not None,
                      daily_char_limit=args.daily_char_limit, max_speech_chars=args.max_speech_chars,
-                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn)
+                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn,
+                     ask_stream=ask_stream if getattr(args, "stream_answer", False) else None)
+
+
+def make_listener(args, voice: VoiceChat, context, on_speech_start) -> RealtimeListener | None:
+    """LISTEN = 'always': open the always-listening microphone, or say why not (then V is used)."""
+    if getattr(args, "listen", "key") != "always":
+        return None
+    try:
+        def on_question(text: str) -> None:
+            if not voice.ask_text(text, context):
+                print(f"(still answering, not asked: {text})", flush=True)
+
+        listener = RealtimeListener(args.elevenlabs_key, on_question, on_speech_start=on_speech_start,
+                                    hold=lambda: voice.busy or voice.recently_spoke, language=args.language,
+                                    keyterms=args.stt_keyterms, silence_s=args.listen_silence)
+        listener.start()
+        return listener
+    except VoiceError as exc:
+        print(f"Always listening is off ({exc}). Press V to ask instead.", file=sys.stderr, flush=True)
+        return None
 
 
 def start_text_input(voice: VoiceChat, context) -> None:
@@ -484,6 +509,8 @@ def run_stream(args) -> None:
     recent: list[np.ndarray] = []                 # the same frames, for voice questions
     latest: np.ndarray | None = None
     current: Analysis | None = None
+    current_at = 0.0                                # when the latest description arrived
+    question_start: list[np.ndarray] = []           # the frame from when the question began
     error: str | None = None
     yolo_labels: list[str] = []
     auto = args.interval > 0
@@ -491,18 +518,34 @@ def run_stream(args) -> None:
     last_sample = last_activity = float("-inf")
     started = time.monotonic()
 
+    def mark_question_start() -> None:
+        """You started asking: keep this frame, so the answer is about what you were looking at."""
+        if latest is not None:
+            question_start[:] = [latest.copy()]
+
     def chat_context() -> dict:
-        """What the model sees when a question is asked: the newest frames and the latest description."""
-        older = recent[-(args.chat_frames - 1):] if args.chat_frames > 1 else []
-        frames = list(older) + ([latest.copy()] if latest is not None else [])
-        return {"frames": frames, "scene": current.description if current else None}
+        """What the model sees when a question is asked: the frame from when you started asking (if
+        any), the newest frames, and the latest description with its age."""
+        newest = [latest.copy()] if latest is not None else []
+        if question_start and args.chat_frames > 1:
+            middle = recent[-(args.chat_frames - 2):] if args.chat_frames > 2 else []
+            frames = question_start[:1] + list(middle) + newest
+        else:
+            older = recent[-(args.chat_frames - 1):] if args.chat_frames > 1 else []
+            frames = list(older) + newest
+        question_start.clear()
+        return {"frames": frames, "scene": current.description if current else None,
+                "scene_age_s": round(time.monotonic() - current_at, 1) if current else None}
 
     voice = (make_voice(args, client, lambda entry: append_log_entry(log_out, started, entry))
              if args.voice else None)
+    listener = make_listener(args, voice, chat_context, mark_question_start) if voice else None
 
     shown = f"video {os.path.basename(video_file)}" if video_file else f"camera {args.camera}"
+    talk = ("just talk (v = pause listening), m to mute, " if listener
+            else "v to talk, m to mute, " if voice else "")
     print(f"Stream mode: {shown}, model {args.model}. Recording to {video_out}\n"
-          + ("Press space to analyse, a for auto, " + ("v to talk, m to mute, " if voice else "") + "q to quit."
+          + ("Press space to analyse, a for auto, " + talk + "q to quit."
              if not args.no_display else "Ctrl+C to stop."),
           flush=True)
     if voice and sys.stdin and sys.stdin.isatty():
@@ -510,12 +553,12 @@ def run_stream(args) -> None:
         start_text_input(voice, chat_context)
 
     def handle(item) -> None:
-        nonlocal current, error
+        nonlocal current, error, current_at
         if isinstance(item, Exception):
             error = str(item)
             print(f"Error: {error}", file=sys.stderr, flush=True)
         else:
-            current, error = item, None
+            current, error, current_at = item, None, time.monotonic()
             report(item, args.model, log_out, elapsed_s=round(time.monotonic() - started, 2))
 
     try:
@@ -539,7 +582,8 @@ def run_stream(args) -> None:
                 last_sample = now
 
             # Optional: YOLO draws boxes and collects object names
-            display = frame
+            # Draw on a copy: `latest` (sent to Qwen with a question) must stay free of on-screen text
+            display = frame.copy()
             if yolo is not None:
                 res = yolo(frame, verbose=False)[0]
                 display = res.plot()
@@ -577,7 +621,11 @@ def run_stream(args) -> None:
                 chat_lines = ([f"You: {voice.question}"] if voice.question else []) \
                     + ([f"Bot: {voice.answer}"] if voice.answer else []) \
                     + ([f"! {voice.error}"] if voice.error else []) + ([voice.notice] if voice.notice else [])
-                voice_status, voice_color = voice.status(), VOICE_COLORS[voice.state]
+                if listener and voice.state == "idle":
+                    voice_status = listener.status()
+                    voice_color = (0, 165, 255) if listener.paused or listener.error else (0, 255, 0)
+                else:
+                    voice_status, voice_color = voice.status(), VOICE_COLORS[voice.state]
             draw_overlay(display, current, status, color, chat_lines or None, voice_status, voice_color)
 
             # Record what is on screen
@@ -603,7 +651,15 @@ def run_stream(args) -> None:
                 elif char in ("v", "m", "x"):
                     if voice is None:
                         print("Voice is off (see the message at start-up, or VOICE in settings.py).", flush=True)
+                    elif char == "v" and listener:          # always listening: V pauses it
+                        if voice.state == "speaking":
+                            voice.interrupt()
+                        else:
+                            listener.paused = not listener.paused
+                            print("Listening paused." if listener.paused else "Listening.", flush=True)
                     elif char == "v":
+                        if voice.state == "idle":
+                            mark_question_start()
                         voice.toggle(chat_context)
                     elif char == "m":
                         print("Speech muted." if voice.toggle_mute() else "Speech on.", flush=True)
@@ -616,6 +672,8 @@ def run_stream(args) -> None:
         pass
     finally:
         cap.release()
+        if listener:
+            listener.stop()
         if voice:
             voice.close()
         if writer is not None:

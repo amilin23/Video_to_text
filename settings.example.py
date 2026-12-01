@@ -82,10 +82,11 @@ FRAMES = 4
 # Smaller = faster, larger = can read smaller text
 MAX_SIDE = 640
 
-# Seconds between analyses.
+# Seconds between analyses. 0 = no automatic descriptions in stream mode (faster, fresher answers:
+# nothing competes with your question; press Space for a description). Set 3 to see them again.
 #   Stream: seconds to wait after each answer. 0 = only when you press space
 #   Batch:  length of each analysed piece of video (0 = 3 seconds)
-INTERVAL = 3
+INTERVAL = 0
 
 # Stream: seconds between the frames in each burst (4 frames x 0.5 s = about 1.5 s of video)
 FRAME_GAP = 0.5
@@ -133,7 +134,21 @@ VOICE_ID = None
 MAX_SPEECH_CHARS = 300
 DAILY_CHAR_LIMIT = 4000
 
-# Stop listening after this many seconds
+# How you ask:
+#   'always' = just talk, any time: the microphone streams to ElevenLabs realtime speech-to-text and the
+#              question is sent by itself when you pause (V then pauses/resumes listening)
+#   'key'    = press V, speak, press V again (the older way)
+LISTEN = 'always'
+
+# Always listening: seconds of silence that end a question (0.3 to 3). Lower = faster, but a pause
+# in the middle of a sentence may send half a question.
+LISTEN_SILENCE = 0.6
+
+# True = Qwen's answer is streamed and spoken sentence by sentence while it is still being written,
+# so you hear the first sentence sooner. False = wait for the whole answer, then speak it.
+STREAM_ANSWER = True
+
+# V-key mode: stop listening after this many seconds
 MAX_RECORD_SECONDS = 15
 
 # Earlier questions and answers the model remembers during the conversation

@@ -17,6 +17,7 @@ VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 MODES = ("batch", "stream")
 STT_PROVIDERS = ("elevenlabs", "whisper")
 LANGUAGES = ("auto", "en", "ms")
+LISTEN_MODES = ("always", "key")
 
 DEFAULTS = {
     "camera": 0,
@@ -24,7 +25,7 @@ DEFAULTS = {
     "stream_video": None,
     "frames": 4,
     "frame_gap": 0.5,
-    "interval": 3.0,
+    "interval": 0.0,          # 0 = no automatic descriptions (ask any time; Space still analyses)
     "max_side": 640,
     "max_tokens": 800,
     "temperature": 0.2,
@@ -51,6 +52,9 @@ DEFAULTS = {
     "chat_frames": 2,
     "chat_max_tokens": 250,
     "chat_prompt": None,
+    "listen": "always",       # 'always' = just talk (realtime speech-to-text), 'key' = press V
+    "listen_silence": 0.6,    # seconds of silence that end a question (always listening)
+    "stream_answer": True,    # speak the first sentence while Qwen is still writing the rest
 }
 
 
@@ -121,6 +125,8 @@ def parse_args() -> SimpleNamespace:
 
     if args.language not in LANGUAGES:
         sys.exit(f"LANGUAGE in settings.py must be one of {', '.join(map(repr, LANGUAGES))}, not {args.language!r}.")
+    if args.listen not in LISTEN_MODES:
+        sys.exit(f"LISTEN in settings.py must be 'always' or 'key', not {args.listen!r}.")
     if args.stt_provider not in STT_PROVIDERS:
         sys.exit(f"STT_PROVIDER in settings.py must be 'elevenlabs' or 'whisper', not {args.stt_provider!r}.")
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None

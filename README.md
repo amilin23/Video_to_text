@@ -180,6 +180,33 @@ Each run creates new files, so earlier results are never overwritten. The saved 
 | **X** | Stop the spoken answer |
 | **Q** / **Esc** | Stop and save the recording |
 
+## Ask any time (this branch: `new-ori`)
+
+By default you **just talk**: there is no V key and no automatic description running in the background.
+
+```
+microphone ─► ElevenLabs realtime speech-to-text (while you speak) ─► one Qwen call ─► spoken sentence by sentence
+```
+
+What changed, and why it is faster and better in step with the video:
+
+| Change | Setting | Effect |
+|---|---|---|
+| Always listening | `LISTEN = 'always'` | Your voice is transcribed **while you speak**; when you pause for `LISTEN_SILENCE` seconds (0.6) the question is sent by itself. No upload or transcription wait at the end. `V` now pauses/resumes listening |
+| No continuous analysis | `INTERVAL = 0` | Nothing competes with your question for Qwen, and no old description goes into the question. Press **Space** for a description |
+| Streamed answer | `STREAM_ANSWER = True` | Qwen's answer arrives in pieces; the first sentence is spoken while the rest is still being written |
+| Frame from when you started asking | (always) | Qwen gets the frame from the moment you **started** talking plus the newest one, so the answer is about what you were looking at |
+| Older description is labelled | (when `INTERVAL` > 0) | The question says how old the description is and to trust the newer images |
+| Clean frames | (always) | The on-screen text is no longer drawn into the frames sent to Qwen |
+
+The microphone is not sent while an answer is being worked on or spoken (and half a second after),
+so the answer coming out of the speakers is never taken as a new question. Use headphones anyway.
+To go back to the older way: `LISTEN = 'key'`, `INTERVAL = 3`, `STREAM_ANSWER = False`.
+
+Needs `pip install -r requirements.txt` (adds `websockets`) and an ElevenLabs key that may use
+**Speech to Text**. The log has `first_text_s` (until Qwen's first words), `llm_s` (whole answer) and
+`to_first_audio_s` (from the end of your question to the first sound).
+
 ## Talking to the model
 
 Stream mode only. Press **V**, ask a question, press **V** again. The window shows what

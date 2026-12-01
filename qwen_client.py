@@ -19,7 +19,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 import cv2
 import numpy as np
@@ -126,6 +126,51 @@ def parse_response(text: str) -> tuple[list[str], str]:
     return [], cleaned.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
 
 
+def _sse_text(r: requests.Response) -> Iterator[str]:
+    """The text pieces of a streamed (server-sent events) OpenAI-style chat reply."""
+    try:
+        for line in r.iter_lines(decode_unicode=True):
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                choices = json.loads(data).get("choices") or []
+            except (ValueError, AttributeError):
+                continue
+            piece = (choices[0].get("delta") or {}).get("content") if choices else None
+            if piece:
+                yield piece
+    except requests.RequestException as exc:
+        raise QwenError(f"The answer was cut off: {exc}") from exc
+    finally:
+        r.close()
+
+
+def _without_thinking(pieces: Iterator[str]) -> Iterator[str]:
+    """Drop a leading <think>...</think> block (thinking mode) from a stream of text pieces."""
+    head = ""
+    pieces = iter(pieces)
+    for piece in pieces:
+        head += piece
+        stripped = head.lstrip()
+        if "<think>".startswith(stripped[:7]) and len(stripped) < 7:
+            continue                              # too short to tell yet
+        if stripped.startswith("<think>"):
+            if "</think>" not in head:
+                continue
+            head = head.split("</think>", 1)[1]
+        if head:
+            yield head
+        break
+    else:
+        if head and not head.lstrip().startswith("<think>"):
+            yield head
+        return
+    yield from pieces
+
+
 class ApiGateAuth:
     """Fetches a Bearer token from APIGate with Basic Auth and caches it.
 
@@ -219,18 +264,20 @@ class QwenClient:
             return f"Could not get an APIGate token ({exc}). Check APIGATE_* in .env."
         return None
 
-    def _post(self, payload: dict[str, Any], retry_on_401: bool = True) -> requests.Response:
+    def _post(self, payload: dict[str, Any], retry_on_401: bool = True, stream: bool = False) -> requests.Response:
         headers = {}
         if self.auth is not None:
             headers["Authorization"] = f"Bearer {self.auth.get_token()}"
         elif self.api_key:                                         
             headers["Authorization"] = f"Bearer {self.api_key}"   
         r = self.session.post(self.endpoint, json=payload, headers=headers,
-                              timeout=self.timeout_s, verify=self.verify)
+                              timeout=self.timeout_s, verify=self.verify, stream=stream)
         if r.status_code == 401 and retry_on_401 and self.auth is not None:
             # Token was revoked or expired early: get a fresh one and try once more
+            if stream:
+                r.close()                     # free the streamed connection before retrying
             self.auth.get_token(force=True)
-            return self._post(payload, retry_on_401=False)
+            return self._post(payload, retry_on_401=False, stream=stream)
         return r
 
     def _complete(self, payload: dict[str, Any]) -> tuple[str, float]:
@@ -250,22 +297,18 @@ class QwenClient:
             raise QwenError(f"Unexpected response: {r.text[:300]}") from exc
         return text, latency
 
-    def answer(
+    def _answer_payload(
         self,
         question: str,
         frames: Sequence[np.ndarray],
-        history: Sequence[tuple[str, str]] = (),
-        scene: str | None = None,
-        language: str = "auto",
-        system_prompt: str | None = None,
-        max_tokens: int | None = None,
-    ) -> tuple[str, float]:
-        """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
-
-        frames   the most recent camera frames, oldest first (may be empty)
-        history  earlier (question, answer) pairs of this conversation, oldest first
-        scene    the latest automatic description of the video, as extra context
-        """
+        history: Sequence[tuple[str, str]],
+        scene: str | None,
+        language: str,
+        system_prompt: str | None,
+        max_tokens: int | None,
+        scene_age_s: float | None,
+    ) -> dict[str, Any]:
+        """The chat request for a spoken question (shared by answer() and answer_stream())."""
         system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for past_question, past_answer in history:
@@ -278,20 +321,47 @@ class QwenClient:
         else:
             intro = "No camera image is available right now."
         if scene:
-            intro += f" Automatic description of the video so far: {scene!r}."
+            if scene_age_s is not None:
+                # The description can be several seconds older than the frames: say so, so the
+                # answer follows the pictures (what is on screen now), not the older text.
+                intro += (f" An automatic description written about {scene_age_s:.0f} seconds ago: {scene!r}."
+                          " The images are newer: if they differ, trust the images.")
+            else:
+                intro += f" Automatic description of the video so far: {scene!r}."
         content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
         for frame in frames:
             content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
         content.append({"type": "text", "text": f"Question: {question}"})
         messages.append({"role": "user", "content": content})
 
-        payload = {
+        return {
             "model": self.model,
             "messages": messages,
             "max_tokens": max_tokens or self.max_tokens,
             "temperature": self.temperature,
             **self.extra_body,
         }
+
+    def answer(
+        self,
+        question: str,
+        frames: Sequence[np.ndarray],
+        history: Sequence[tuple[str, str]] = (),
+        scene: str | None = None,
+        language: str = "auto",
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        scene_age_s: float | None = None,
+    ) -> tuple[str, float]:
+        """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
+
+        frames       the most recent camera frames, oldest first (may be empty)
+        history      earlier (question, answer) pairs of this conversation, oldest first
+        scene        the latest automatic description of the video, as extra context
+        scene_age_s  how old that description is (the prompt then says to trust the newer images)
+        """
+        payload = self._answer_payload(question, frames, history, scene, language, system_prompt,
+                                       max_tokens, scene_age_s)
         text, latency = self._complete(payload)
         if "</think>" in text:                    # thinking mode: keep only what follows it
             text = text.rsplit("</think>", 1)[1]
@@ -299,6 +369,34 @@ class QwenClient:
         if not text:
             raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
         return text, latency
+
+    def answer_stream(
+        self,
+        question: str,
+        frames: Sequence[np.ndarray],
+        history: Sequence[tuple[str, str]] = (),
+        scene: str | None = None,
+        language: str = "auto",
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        scene_age_s: float | None = None,
+    ) -> Iterator[str]:
+        """Like answer(), but yields the answer in pieces while the model writes it.
+
+        The request is sent immediately, so a failed request raises here, before the first piece.
+        The first sentence can then be spoken while the rest is still being written.
+        """
+        payload = {**self._answer_payload(question, frames, history, scene, language, system_prompt,
+                                          max_tokens, scene_age_s), "stream": True}
+        try:
+            r = self._post(payload, stream=True)
+        except requests.RequestException as exc:
+            raise QwenError(f"Request to {self.endpoint} failed: {exc}") from exc
+        if r.status_code != 200:
+            text = r.text[:300]
+            r.close()
+            raise QwenError(f"Server returned {r.status_code}: {text}")
+        return _without_thinking(_sse_text(r))
 
     def analyze(
         self,
