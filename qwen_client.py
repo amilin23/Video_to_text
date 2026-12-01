@@ -59,6 +59,13 @@ CHAT_SYSTEM_PROMPT = (
     "of guessing. Never invent equipment models, settings or procedures."
 )
 
+# Put before the knowledge-base notes (knowledge.py) sent with a spoken question.
+KNOWLEDGE_INTRO = (
+    "Reference notes from the user's manuals, procedures and FAQ. Use them when they are relevant to "
+    "the question and the camera view, and prefer them over general knowledge. If the answer is not in "
+    "the notes or the view, say you are not sure. Do not read out the [source] labels."
+)
+
 LANGUAGE_HINTS = {
     "en": "Always answer in English.",
     "ms": "Sentiasa jawab dalam Bahasa Melayu.",
@@ -253,14 +260,18 @@ class QwenClient:
         language: str = "auto",
         system_prompt: str | None = None,
         max_tokens: int | None = None,
+        knowledge: str | None = None,
     ) -> tuple[str, float]:
         """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
 
-        frames   the most recent camera frames, oldest first (may be empty)
-        history  earlier (question, answer) pairs of this conversation, oldest first
-        scene    the latest automatic description of the video, as extra context
+        frames     the most recent camera frames, oldest first (may be empty)
+        history    earlier (question, answer) pairs of this conversation, oldest first
+        scene      the latest automatic description of the video, as extra context
+        knowledge  notes from the knowledge base (knowledge.py), added to the system message
         """
         system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
+        if knowledge:
+            system += f"\n\n{KNOWLEDGE_INTRO}\n\n{knowledge}"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for past_question, past_answer in history:
             messages += [{"role": "user", "content": past_question},

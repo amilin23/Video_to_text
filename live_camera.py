@@ -34,7 +34,8 @@ import cv2
 import numpy as np
 
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
-from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, output_paths, parse_args
+from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, output_paths, parse_args, resolve_knowledge_dir
+from knowledge import load_knowledge
 from voice import ElevenLabs, UsageTracker, VoiceChat, VoiceError, WhisperTranscriber, require_audio
 
 WINDOW = "Qwen live camera"
@@ -273,9 +274,21 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         print(f"Voice is off: {exc}", file=sys.stderr, flush=True)
         return None
 
+    kb = load_knowledge(resolve_knowledge_dir(args.knowledge_dir))
+    print(kb.summary() if kb else "Knowledge: none (add .md/.txt/.csv files to the knowledge folder).", flush=True)
+    last_sources: list[str] = []                   # questions are answered one at a time
+
     def ask(question, history, context):
+        notes, sources = (kb.context_for(question, context["scene"], args.knowledge_max_chars,
+                                         args.knowledge_top_k) if kb else ("", []))
+        last_sources[:] = sources
         return client.answer(question, context["frames"], history, context["scene"], args.language,
-                             args.chat_prompt, args.chat_max_tokens)
+                             args.chat_prompt, args.chat_max_tokens, knowledge=notes or None)
+
+    def log_turn(entry):
+        if kb is not None and "question" in entry:
+            entry["kb_sources"] = list(last_sources)
+        on_turn(entry)
 
     def speak(text):
         if eleven is None:
@@ -287,7 +300,7 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
     return VoiceChat(stt, speak, ask, usage=UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json")),
                      language=args.language, keyterms=args.stt_keyterms, speak=args.speak and eleven is not None,
                      daily_char_limit=args.daily_char_limit, max_speech_chars=args.max_speech_chars,
-                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=on_turn)
+                     max_record_s=args.max_record_seconds, history_turns=args.history_turns, on_turn=log_turn)
 
 
 def start_text_input(voice: VoiceChat, context) -> None:

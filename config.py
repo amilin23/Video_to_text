@@ -48,7 +48,18 @@ DEFAULTS = {
     "chat_frames": 2,
     "chat_max_tokens": 250,
     "chat_prompt": None,
+    # knowledge base for spoken questions (knowledge.py)
+    "knowledge_dir": "knowledge",
+    "knowledge_max_chars": 12000,
+    "knowledge_top_k": 5,
 }
+
+
+def resolve_knowledge_dir(folder: str | None) -> str | None:
+    """KNOWLEDGE_DIR as a path: relative names are inside the project folder. None/'' = off."""
+    if not folder:
+        return None
+    return folder if os.path.isabs(folder) else os.path.join(HERE, folder)
 
 
 def list_videos(folder: str) -> list[str]:

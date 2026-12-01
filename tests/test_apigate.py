@@ -183,6 +183,15 @@ def test_answer_uses_a_custom_prompt_and_strips_thinking():
     assert chat_payload(client)["messages"][0]["content"].startswith("Be brief.")
 
 
+def test_answer_adds_knowledge_notes_to_the_system_message():
+    client, _ = make_client([answer("ok"), answer("ok")])
+    client.answer("q", [FRAME], knowledge="[ont.md > LOS]\nLOS red means no fibre signal.")
+    client.answer("q", [FRAME])
+    with_notes, without = (kw["json"]["messages"][0]["content"] for _, kw in client.session.calls)
+    assert "Reference notes" in with_notes and "LOS red means no fibre signal." in with_notes
+    assert "Reference notes" not in without
+
+
 def test_empty_answer_is_an_error():
     client, _ = make_client([answer("   ")])
     with pytest.raises(QwenError, match="no answer"):

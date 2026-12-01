@@ -22,6 +22,32 @@ results_stream/
 *.m4v
 *.pt
 
+# Knowledge base: manuals may be internal, only the instructions and example are shared
+knowledge/*
+!knowledge/README.md
+!knowledge/example_faq.csv
+
+# Personal data: voice audio, logs, and documents/images dropped anywhere in the project
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.pcm
+*.log
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.ppt
+*.pptx
+*.jpg
+*.jpeg
+*.png
+*.p12
+credentials*.json
+
 # Python
 __pycache__/
 *.pyc

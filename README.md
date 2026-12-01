@@ -170,6 +170,15 @@ testing; Whisper's accuracy for Malay and for equipment names has not been measu
 back as "ONYOO"). `STT_KEYTERMS` lists words to favour; it ships with ONT, ONU, OLT, CPE, LOS, PON
 and SSID. Add more as needed.
 
+### Knowledge base
+
+Put your manuals, procedures and FAQ in `knowledge/` as `.md`, `.txt` or `.csv` (`question,answer`)
+files and restart. Answers to questions then use them as well as the camera view. If everything fits in
+`KNOWLEDGE_MAX_CHARS` (12000 characters by default) it is sent with every question. Otherwise
+only the best-matching pieces are sent, found by keyword search on this computer (no download, no extra
+server). See [knowledge/README.md](knowledge/README.md) for how to write files that are found reliably.
+The folder is git-ignored except its README and example.
+
 ### JSON output
 
 The `.jsonl` files hold one JSON object per line, one per analysis. In stream mode, each
@@ -186,6 +195,7 @@ voice question adds one line with `"type": "voice"`:
 | `stt_s`, `llm_s` | | voice | Seconds to transcribe the question and for the model to answer |
 | `to_first_audio_s` | | voice | Seconds from the end of the question until speech began |
 | `spoken_chars` | | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
+| `kb_sources` | | voice | Knowledge-base pieces sent with the question, as `file#number` only (never their text or headings) |
 
 ## Configuration
 

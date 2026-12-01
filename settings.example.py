@@ -142,6 +142,14 @@ CHAT_MAX_TOKENS = 250
 # no lists, says so when unsure).
 CHAT_PROMPT = None
 
+# Knowledge base: your manuals, procedures and FAQ, used when answering questions.
+# Put .md, .txt or .csv (question,answer) files in this folder; see knowledge/README.md.
+# '' = off. If all of it fits in KNOWLEDGE_MAX_CHARS it is sent with every question, otherwise
+# only the KNOWLEDGE_TOP_K best-matching pieces are sent. 12000 characters is about 3000 tokens.
+KNOWLEDGE_DIR = 'knowledge'
+KNOWLEDGE_MAX_CHARS = 12000
+KNOWLEDGE_TOP_K = 5
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
