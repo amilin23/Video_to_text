@@ -276,18 +276,22 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
 
     kb = load_knowledge(resolve_knowledge_dir(args.knowledge_dir))
     print(kb.summary() if kb else "Knowledge: none (add .md/.txt/.csv files to the knowledge folder).", flush=True)
-    last_sources: list[str] = []                   # questions are answered one at a time
+    last: dict = {}                                # questions are answered one at a time
 
     def ask(question, history, context):
-        notes, sources = (kb.context_for(question, context["scene"], args.knowledge_max_chars,
-                                         args.knowledge_top_k) if kb else ("", []))
-        last_sources[:] = sources
+        sel = (kb.select(question, context["scene"], args.knowledge_max_chars, args.knowledge_top_k,
+                         args.knowledge_max_images) if kb else None)
+        last["sel"] = sel
         return client.answer(question, context["frames"], history, context["scene"], args.language,
-                             args.chat_prompt, args.chat_max_tokens, knowledge=notes or None)
+                             args.chat_prompt, args.chat_max_tokens,
+                             knowledge=(sel.text if sel else None) or None,
+                             reference_images=sel.images if sel else ())
 
     def log_turn(entry):
+        sel = last.pop("sel", None)
         if kb is not None and "question" in entry:
-            entry["kb_sources"] = list(last_sources)
+            entry["kb_sources"] = sel.refs if sel else []      # "file#n" only, never the content
+            entry["kb_images"] = sel.image_refs if sel else []
         on_turn(entry)
 
     def speak(text):

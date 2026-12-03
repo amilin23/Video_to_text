@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -63,7 +64,17 @@ CHAT_SYSTEM_PROMPT = (
 KNOWLEDGE_INTRO = (
     "Reference notes from the user's manuals, procedures and FAQ. Use them when they are relevant to "
     "the question and the camera view, and prefer them over general knowledge. If the answer is not in "
-    "the notes or the view, say you are not sure. Do not read out the [source] labels."
+    "the notes or the view, say you are not sure. When a note applies, give its action and any fault "
+    "code or standard it names, in your own short words. Notes about other equipment or topics than the "
+    "question and the camera view must be ignored. Do not read out the [source] labels."
+)
+
+# Put before the reference photos from the knowledge base, so they are never mistaken for the camera.
+REFERENCE_INTRO = (
+    "Reference photos from the knowledge base. These are EXAMPLES, not the live camera. If the live "
+    "camera shows the same kind of equipment or wiring, compare it with them: say which example it is "
+    "closer to and the visible differences. If the live camera shows something different, say what it "
+    "actually shows and that it is not what the question is about, without mentioning the examples."
 )
 
 LANGUAGE_HINTS = {
@@ -261,13 +272,16 @@ class QwenClient:
         system_prompt: str | None = None,
         max_tokens: int | None = None,
         knowledge: str | None = None,
+        reference_images: Sequence[tuple[str, str]] = (),
     ) -> tuple[str, float]:
         """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
 
-        frames     the most recent camera frames, oldest first (may be empty)
-        history    earlier (question, answer) pairs of this conversation, oldest first
-        scene      the latest automatic description of the video, as extra context
-        knowledge  notes from the knowledge base (knowledge.py), added to the system message
+        frames            the most recent camera frames, oldest first (may be empty)
+        history           earlier (question, answer) pairs of this conversation, oldest first
+        scene             the latest automatic description of the video, as extra context
+        knowledge         notes from the knowledge base (knowledge.py), added to the system message
+        reference_images  (caption, data URL) photos from the knowledge base, sent before the
+                          camera frames and clearly marked as examples, not the live view
         """
         system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
         if knowledge:
@@ -284,7 +298,14 @@ class QwenClient:
             intro = "No camera image is available right now."
         if scene:
             intro += f" Automatic description of the video so far: {scene!r}."
-        content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+        content: list[dict[str, Any]] = []
+        if reference_images:
+            content.append({"type": "text", "text": REFERENCE_INTRO})
+            for caption, url in reference_images:
+                content.append({"type": "text", "text": caption})
+                content.append({"type": "image_url", "image_url": {"url": url}})
+            intro = "Now the LIVE camera. " + intro
+        content.append({"type": "text", "text": intro})
         for frame in frames:
             content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
         content.append({"type": "text", "text": f"Question: {question}"})
@@ -304,6 +325,30 @@ class QwenClient:
         if not text:
             raise QwenError("The model returned no answer (try a higher CHAT_MAX_TOKENS).")
         return text, latency
+
+    def describe_image(self, image: np.ndarray, system_prompt: str, instruction: str = "Describe this photo.",
+                       max_tokens: int = 300) -> str:
+        """Plain-text description of one photo (used by build_kb.py for the knowledge base)."""
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": encode_frame(image, self.max_side)}},
+                    {"type": "text", "text": instruction},
+                ]},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0.1,
+            **self.extra_body,
+        }
+        text, _ = self._complete(payload)
+        if "</think>" in text:
+            text = text.rsplit("</think>", 1)[1]
+        text = re.sub(r"\s+", " ", text.replace("**", "")).strip()
+        if not text:
+            raise QwenError("The model returned no description (try a higher max_tokens).")
+        return text
 
     def analyze(
         self,

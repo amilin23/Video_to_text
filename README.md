@@ -172,11 +172,20 @@ and SSID. Add more as needed.
 
 ### Knowledge base
 
+A plain-words explanation and the full process flow are in [knowledge/README.md](knowledge/README.md)
+("How it works, in plain words" and "Process flow").
+
 Put your manuals, procedures and FAQ in `knowledge/` as `.md`, `.txt` or `.csv` (`question,answer`)
 files and restart. Answers to questions then use them as well as the camera view. If everything fits in
 `KNOWLEDGE_MAX_CHARS` (12000 characters by default) it is sent with every question. Otherwise
 only the best-matching pieces are sent, found by keyword search on this computer (no download, no extra
 server). See [knowledge/README.md](knowledge/README.md) for how to write files that are found reliably.
+
+For photos (CPE status, condition, tidy or messy installation), fill `knowledge/cpe_kb.csv`
+(keywords, answer, photo, good/bad label) and run `.\.venv\Scripts\python.exe build_kb.py`. It stores
+the photos as base64 in `knowledge/cpe_kb.db` (SQLite) and has the vision model write a description of
+each photo for you to check. Matching photos are then sent with the question, good and bad examples
+together, and the model compares the live camera with them.
 The folder is git-ignored except its README and example.
 
 ### JSON output
@@ -196,6 +205,7 @@ voice question adds one line with `"type": "voice"`:
 | `to_first_audio_s` | | voice | Seconds from the end of the question until speech began |
 | `spoken_chars` | | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
 | `kb_sources` | | voice | Knowledge-base pieces sent with the question, as `file#number` only (never their text or headings) |
+| `kb_images` | | voice | Reference photos sent with the question, as `file#number` only |
 
 ## Configuration
 

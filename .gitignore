@@ -26,6 +26,11 @@ results_stream/
 knowledge/*
 !knowledge/README.md
 !knowledge/example_faq.csv
+!knowledge/example_cpe_kb.csv
+*.db
+*.sqlite
+*.sqlite3
+*.tmp
 
 # Personal data: voice audio, logs, and documents/images dropped anywhere in the project
 *.wav

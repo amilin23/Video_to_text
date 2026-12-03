@@ -52,6 +52,7 @@ DEFAULTS = {
     "knowledge_dir": "knowledge",
     "knowledge_max_chars": 12000,
     "knowledge_top_k": 5,
+    "knowledge_max_images": 2,
 }
 
 

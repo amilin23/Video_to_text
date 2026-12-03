@@ -150,6 +150,11 @@ KNOWLEDGE_DIR = 'knowledge'
 KNOWLEDGE_MAX_CHARS = 12000
 KNOWLEDGE_TOP_K = 5
 
+# Reference photos from the image table (build_kb.py) sent with each question, best match first.
+# When the best match is a good or bad example, the other kind is added so the model can compare.
+# Each photo adds about 0.2 s. 0 = no photos.
+KNOWLEDGE_MAX_IMAGES = 2
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
