@@ -216,17 +216,53 @@ def test_listener_streams_the_microphone_and_holds_it_while_answering(monkeypatc
     assert mic.kw["samplerate"] == 16000 and ws.headers == {"xi-api-key": "secret"}
     mic.callback(b"\x01\x02" * 4, 4, None, None)
     busy[0] = True
-    mic.callback(b"\x03\x04" * 4, 4, None, None)                              # held: not sent
+    mic.callback(b"\x03\x04" * 4, 4, None, None)                              # held: sent as silence
     for _ in range(100):
-        if ws.sent and asked:
+        if len(ws.sent) == 2 and asked:
             break
         time.sleep(0.02)
     listener.stop()
     assert asked == ["Is the ONU on?"] and listener.ready and ws.closed
-    assert len(ws.sent) == 1
-    chunk = ws.sent[0]
-    assert chunk["message_type"] == "input_audio_chunk" and chunk["sample_rate"] == 16000
-    assert base64.b64decode(chunk["audio_base_64"]) == b"\x01\x02" * 4
+    first, second = ws.sent
+    assert first["message_type"] == "input_audio_chunk" and first["sample_rate"] == 16000
+    assert base64.b64decode(first["audio_base_64"]) == b"\x01\x02" * 4
+    assert base64.b64decode(second["audio_base_64"]) == bytes(8)              # silence keeps it alive
+
+
+class ClosingWebSocket(FakeWebSocket):
+    """Answers one question, then the server closes the connection (code 1000)."""
+
+    def recv(self, timeout=None):
+        if self.inbox:
+            return self.inbox.pop(0)
+        raise ConnectionError("received 1000 (OK)")
+
+
+def test_listener_reconnects_when_the_server_closes(monkeypatch):
+    monkeypatch.setattr(voice, "_sounddevice",
+                        lambda: SimpleNamespace(RawInputStream=lambda **kw: FakeMic(**kw)))
+    second = FakeWebSocket()
+    second.inbox = [json.dumps({"message_type": "session_started"}),
+                    json.dumps({"message_type": "committed_transcript", "text": "And the OLT?"})]
+    sockets, asked = [ClosingWebSocket(), second], []
+    listener = RealtimeListener("k", asked.append, connect=lambda url, **kw: sockets.pop(0))
+    listener._stop.wait = lambda seconds: listener._stop.is_set()               # no waiting in the test
+    listener.start()
+    for _ in range(100):
+        if len(asked) == 2:
+            break
+        time.sleep(0.02)
+    listener.stop()
+    assert asked == ["Is the ONU on?", "And the OLT?"]                       # still listening after the close
+    assert listener.reconnects == 1 and listener.error is None
+
+
+def test_listener_stops_on_an_error_reconnecting_cannot_fix():
+    listener = RealtimeListener("k", print)
+    listener.handle({"message_type": "insufficient_audio_activity"})           # passing: keeps listening
+    assert listener.error is None
+    listener.handle({"message_type": "quota_exceeded", "error": "out of credits"})
+    assert listener.error == "out of credits"
 
 
 # ------------------------------------------------------------ the app, always listening

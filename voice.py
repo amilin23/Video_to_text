@@ -647,7 +647,11 @@ LISTEN_BLOCK = 1600                       # 100 ms of audio per message
 REALTIME_ERRORS = {"error", "auth_error", "quota_exceeded", "rate_limited", "input_error",
                    "invalid_request", "transcriber_error", "resource_exhausted", "queue_overflow",
                    "session_time_limit_exceeded", "chunk_size_exceeded", "unaccepted_terms",
-                   "commit_throttled"}
+                   "commit_throttled", "insufficient_audio_activity"}
+# Errors that reconnecting cannot fix: listening stops and says why. Any other error is printed,
+# and if the server then closes the connection, the listener reconnects by itself.
+REALTIME_FATAL = {"auth_error", "quota_exceeded", "unaccepted_terms", "invalid_request"}
+RECONNECT_TRIES = 5
 
 
 class RealtimeListener:
@@ -655,8 +659,10 @@ class RealtimeListener:
     connection (a WebSocket), and the words are transcribed while you speak. When you pause, the
     server decides the sentence is finished and on_question(text) is called. No key to press.
 
-    hold() -> True while the answer is being worked on or spoken: the microphone is not sent then,
-    so the speakers' sound is never taken for a new question. paused = the user paused listening.
+    hold() -> True while the answer is being worked on or spoken: silence is sent instead of the
+    microphone then, so the speakers' sound is never taken for a new question but the connection
+    stays busy (the server closes a connection that gets no audio). paused = the user paused it.
+    If the server closes the connection anyway (a time limit, a network hiccup), it reconnects.
     """
 
     def __init__(self, api_key: str, on_question: Callable[[str], None], *,
@@ -682,6 +688,7 @@ class RealtimeListener:
         self._ws = None
         self._mic = None
         self._threads: list[threading.Thread] = []
+        self.reconnects = 0
 
     def url(self) -> str:
         params = [("model_id", self.model), ("audio_format", f"pcm_{LISTEN_RATE}"),
@@ -691,15 +698,21 @@ class RealtimeListener:
         params += [("keyterms", term) for term in self.keyterms]
         return f"{self.base_url}?{urllib.parse.urlencode(params)}"
 
-    def start(self) -> None:
+    def _open(self):
+        """Open one realtime speech-to-text connection (a WebSocket)."""
         connect = self._connect
         if connect is None:
+            from websockets.sync.client import connect
+        return connect(self.url(), additional_headers={"xi-api-key": self.api_key}, open_timeout=15)
+
+    def start(self) -> None:
+        if self._connect is None:
             try:
-                from websockets.sync.client import connect
+                import websockets.sync.client  # noqa: F401
             except ImportError as exc:
                 raise VoiceError("Always listening needs the websockets package: pip install websockets") from exc
         try:
-            self._ws = connect(self.url(), additional_headers={"xi-api-key": self.api_key}, open_timeout=15)
+            self._ws = self._open()
         except Exception as exc:
             raise VoiceError(f"Could not open ElevenLabs realtime speech-to-text: {exc}") from exc
         sd = _sounddevice()
@@ -727,12 +740,16 @@ class RealtimeListener:
             return "Listening paused  [v] to resume"
         if self.partial:
             return f"Hearing: {self.partial[-60:]}"
-        return "LISTENING: just talk" if self.ready else "Connecting the microphone..."
+        if self.ready:
+            return "LISTENING: just talk"
+        return "Reconnecting the microphone..." if self.reconnects else "Connecting the microphone..."
 
     def _on_audio(self, indata, frames, t, status) -> None:
-        if self._stop.is_set() or self.held:
+        if self._stop.is_set():
             return
         data = bytes(indata)
+        if self.held:                      # keep the connection busy, but with silence
+            data = bytes(len(data))
         try:
             self._audio.put_nowait(data)
         except queue.Full:                 # the connection fell behind: drop the oldest audio
@@ -752,9 +769,8 @@ class RealtimeListener:
                        "commit": False, "sample_rate": LISTEN_RATE}
             try:
                 self._ws.send(json.dumps(message))
-            except Exception as exc:
-                self._failed(f"connection lost ({exc})")
-                return
+            except Exception:
+                continue                   # the connection is being reopened: this audio is dropped
 
     def _receive_loop(self) -> None:
         while not self._stop.is_set():
@@ -763,13 +779,36 @@ class RealtimeListener:
             except TimeoutError:
                 continue
             except Exception as exc:
-                if not self._stop.is_set():
-                    self._failed(f"connection closed ({exc})")
-                return
+                if self._stop.is_set() or not self._reconnect(exc):
+                    return
+                continue
             try:
                 self.handle(json.loads(raw))
             except ValueError:
                 continue
+
+    def _reconnect(self, why: Exception) -> bool:
+        """The server closed the connection: open a new one. False if that keeps failing."""
+        self.ready, self.partial, self._in_speech = False, "", False
+        print(f"Speech-to-text connection closed ({why}); reconnecting...", flush=True)
+        try:
+            self._ws.close()
+        except Exception:
+            pass
+        last: Exception = why
+        for attempt in range(RECONNECT_TRIES):
+            if self._stop.wait(min(1 + attempt, 3)):
+                return False
+            try:
+                self._ws = self._open()
+            except Exception as exc:
+                last = exc
+                continue
+            self.reconnects += 1
+            print("Listening again.", flush=True)
+            return True
+        self._failed(f"could not reconnect ({last})")
+        return False
 
     def handle(self, message: dict) -> None:
         """One message from the server."""
@@ -790,10 +829,10 @@ class RealtimeListener:
                 self.on_question(text)
         elif kind in REALTIME_ERRORS:
             detail = message.get("error") or message.get("message") or kind
-            if kind in ("commit_throttled", "rate_limited", "queue_overflow"):
-                print(f"Speech-to-text: {detail}", flush=True)       # passing: keep listening
-            else:
+            if kind in REALTIME_FATAL:
                 self._failed(str(detail))
+            else:
+                print(f"Speech-to-text: {detail}", flush=True)       # passing: keep listening
 
     def _failed(self, why: str) -> None:
         if self.error is None:
