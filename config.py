@@ -55,6 +55,17 @@ DEFAULTS = {
     "listen": "always",       # 'always' = just talk (realtime speech-to-text), 'key' = press V
     "listen_silence": 0.6,    # seconds of silence that end a question (always listening)
     "stream_answer": True,    # speak the first sentence while Qwen is still writing the rest
+    "pause_on_question": True,  # video files: pause on the moment you ask, go on after the answer
+    "chat_max_side": 448,     # frame size sent with a question (smaller = faster answer)
+    "listen_filter_noise": True,     # ElevenLabs removes background sound before transcribing
+    "listen_vad_threshold": 0.6,     # 0.1-0.9: how clearly someone must speak to count as speech
+    "listen_min_speech_ms": 300,     # shorter sounds (a cough, a click) are not speech
+    "min_question_words": 2,         # ignore "questions" of fewer words
+    "tts_stability": 0.8,     # voice settings sent with every spoken answer (None = voice default)
+    "tts_similarity": 0.9,
+    "tts_style": 0.0,
+    "tts_speaker_boost": True,
+    "tts_language": None,     # e.g. 'ms': read English with Malay pronunciation (not Multilingual v2)
 }
 
 

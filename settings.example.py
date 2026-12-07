@@ -128,6 +128,18 @@ TTS_MODEL = 'eleven_flash_v2_5'
 # ElevenLabs voice. None = VOICE_ID from .env, or a built-in default voice
 VOICE_ID = None
 
+# Voice settings sent with every spoken answer. Higher stability keeps the voice (and its accent)
+# steady; higher similarity stays closer to the original voice. None = the voice's own defaults.
+TTS_STABILITY = 0.8
+TTS_SIMILARITY = 0.9
+TTS_STYLE = 0.0
+TTS_SPEAKER_BOOST = True
+
+# Pronunciation language for the spoken answer, e.g. 'ms' = English read with Malay pronunciation
+# (helps a Malay voice keep a Malaysian accent). Works with eleven_flash_v2_5, eleven_turbo_v2_5 and
+# eleven_v3, not eleven_multilingual_v2. None = the model decides.
+TTS_LANGUAGE = None
+
 # Credit limits: an answer is cut to this many characters (at a sentence end) before it is spoken,
 # and speech switches off for the rest of the day after this many characters. 0 = no daily limit.
 # Creator plan: about 131,000 characters per month = about 4,000 per working day.
@@ -147,6 +159,26 @@ LISTEN_SILENCE = 0.6
 # True = Qwen's answer is streamed and spoken sentence by sentence while it is still being written,
 # so you hear the first sentence sooner. False = wait for the whole answer, then speak it.
 STREAM_ANSWER = True
+
+# Video files (STREAM_VIDEO): the video pauses on the moment you start asking and goes on after the
+# answer, so the answer is always about the picture on screen. No effect on the webcam.
+PAUSE_ON_QUESTION = True
+
+# Size of the frame(s) sent with a question, in pixels (longest side). Smaller = Qwen starts
+# answering sooner; larger = reads smaller details. Automatic descriptions still use MAX_SIDE.
+CHAT_MAX_SIDE = 448
+
+# --- background noise (always listening)
+# True = ElevenLabs removes background sound before transcribing. If listening stops with an error
+# about it, set False.
+LISTEN_FILTER_NOISE = True
+# 0.1 to 0.9: how clearly someone must speak to count as speech. Higher ignores more background
+# (and far-away voices) but needs you to speak clearly.
+LISTEN_VAD_THRESHOLD = 0.6
+# Sounds shorter than this many milliseconds (a cough, a click) are not taken as speech.
+LISTEN_MIN_SPEECH_MS = 300
+# "Questions" with fewer words than this are ignored ("uh", "okay", a word from the background).
+MIN_QUESTION_WORDS = 2
 
 # V-key mode: stop listening after this many seconds
 MAX_RECORD_SECONDS = 15

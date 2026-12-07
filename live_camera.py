@@ -266,11 +266,32 @@ def append_log_entry(path: str, started: float, entry: dict) -> None:
     append_log(path, {"elapsed_s": round(time.monotonic() - started, 2), **entry})
 
 
+def tts_voice_settings(args) -> dict | None:
+    """TTS_STABILITY / TTS_SIMILARITY / TTS_STYLE / TTS_SPEAKER_BOOST -> ElevenLabs voice_settings."""
+    settings = {"stability": getattr(args, "tts_stability", None),
+                "similarity_boost": getattr(args, "tts_similarity", None),
+                "style": getattr(args, "tts_style", None),
+                "use_speaker_boost": getattr(args, "tts_speaker_boost", None)}
+    settings = {k: v for k, v in settings.items() if v is not None}
+    return settings or None
+
+
+def tts_language(args) -> str | None:
+    """TTS_LANGUAGE, if the TTS model can use it (Multilingual v2 cannot)."""
+    code = getattr(args, "tts_language", None)
+    if code and args.tts_model == "eleven_multilingual_v2":
+        print(f"TTS_LANGUAGE = {code!r} is ignored: eleven_multilingual_v2 does not take a language. "
+              "Use eleven_flash_v2_5, eleven_turbo_v2_5 or eleven_v3 for it.", file=sys.stderr, flush=True)
+        return None
+    return code
+
+
 def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
     """Build the voice conversation, or print why it cannot run and return None."""
     try:
         require_audio()
-        eleven = (ElevenLabs(args.elevenlabs_key, args.voice_id, args.tts_model, args.stt_model)
+        eleven = (ElevenLabs(args.elevenlabs_key, args.voice_id, args.tts_model, args.stt_model,
+                             voice_settings=tts_voice_settings(args), language_code=tts_language(args))
                   if args.elevenlabs_key else None)
         if args.stt_provider == "whisper":
             stt = WhisperTranscriber(args.whisper_model)
@@ -282,13 +303,17 @@ def make_voice(args, client: QwenClient, on_turn) -> VoiceChat | None:
         print(f"Voice is off: {exc}", file=sys.stderr, flush=True)
         return None
 
+    chat_side = getattr(args, "chat_max_side", None)
+
     def ask(question, history, context):
         return client.answer(question, context["frames"], history, context["scene"], args.language,
-                             args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"))
+                             args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"),
+                             context.get("intro"), chat_side)
 
     def ask_stream(question, history, context):     # STREAM_ANSWER: the answer arrives in pieces
         return client.answer_stream(question, context["frames"], history, context["scene"], args.language,
-                                    args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"))
+                                    args.chat_prompt, args.chat_max_tokens, context.get("scene_age_s"),
+                                    context.get("intro"), chat_side)
 
     def speak(text):
         if eleven is None:
@@ -309,13 +334,24 @@ def make_listener(args, voice: VoiceChat, context, on_speech_start) -> RealtimeL
     if getattr(args, "listen", "key") != "always":
         return None
     try:
+        held: list[RealtimeListener] = []
+        min_words = getattr(args, "min_question_words", 0) or 0
+
         def on_question(text: str) -> None:
-            if not voice.ask_text(text, context):
+            if len(text.split()) < min_words:          # a cough, "uh", a word from the background
+                print(f"(too short to be a question, ignored: {text})", flush=True)
+                return
+            speech_end = held[0].last_speech_at if held and held[0].last_speech_at else None
+            if not voice.ask_text(text, context, speech_end=speech_end):
                 print(f"(still answering, not asked: {text})", flush=True)
 
         listener = RealtimeListener(args.elevenlabs_key, on_question, on_speech_start=on_speech_start,
                                     hold=lambda: voice.busy or voice.recently_spoke, language=args.language,
-                                    keyterms=args.stt_keyterms, silence_s=args.listen_silence)
+                                    keyterms=args.stt_keyterms, silence_s=args.listen_silence,
+                                    filter_noise=getattr(args, "listen_filter_noise", False),
+                                    vad_threshold=getattr(args, "listen_vad_threshold", None),
+                                    min_speech_ms=getattr(args, "listen_min_speech_ms", None))
+        held.append(listener)
         listener.start()
         return listener
     except VoiceError as exc:
@@ -499,6 +535,11 @@ def run_stream(args) -> None:
     # A file would be read as fast as the disk allows, so it is slowed down to its own speed.
     play_fps = rec_fps if video_file and 1 <= rec_fps <= 240 else None
     frames_read = 0
+    # PAUSE_ON_QUESTION (video files): the video stops on the moment you start asking and goes on
+    # after the answer, so the answer always matches the picture on screen
+    pause_on_question = bool(play_fps) and getattr(args, "pause_on_question", False)
+    frozen = False
+    paused_for = 0.0
     rec_fps = rec_fps if 1 <= rec_fps <= 60 else 20.0
     writer = None
     written = 0
@@ -527,14 +568,21 @@ def run_stream(args) -> None:
         """What the model sees when a question is asked: the frame from when you started asking (if
         any), the newest frames, and the latest description with its age."""
         newest = [latest.copy()] if latest is not None else []
-        if question_start and args.chat_frames > 1:
+        intro = None
+        if frozen:                                   # the video is paused on the question's moment
+            frames = question_start[:1] or newest
+            intro = "Here is the camera view at the moment the question was asked."
+        elif question_start and args.chat_frames > 1:
             middle = recent[-(args.chat_frames - 2):] if args.chat_frames > 2 else []
             frames = question_start[:1] + list(middle) + newest
+            intro = (f"Here are {len(frames)} camera frames, oldest first: the first is from the moment the "
+                     "question started, the last is from now. Answer about the moment the question started, "
+                     "unless the question asks about now.")
         else:
             older = recent[-(args.chat_frames - 1):] if args.chat_frames > 1 else []
             frames = list(older) + newest
         question_start.clear()
-        return {"frames": frames, "scene": current.description if current else None,
+        return {"frames": frames, "scene": current.description if current else None, "intro": intro,
                 "scene_age_s": round(time.monotonic() - current_at, 1) if current else None}
 
     voice = (make_voice(args, client, lambda entry: append_log_entry(log_out, started, entry))
@@ -563,15 +611,24 @@ def run_stream(args) -> None:
 
     try:
         while True:
-            ok, frame = cap.read()
-            if not ok:
-                print("End of the video." if video_file else "Camera stopped sending frames.", file=sys.stderr)
-                break
-            if play_fps:                               # a file: wait so it plays at its real speed
-                frames_read += 1
-                delay = started + frames_read / play_fps - time.monotonic()
-                if delay > 0:
-                    time.sleep(delay)
+            frozen = bool(pause_on_question and voice and latest is not None and (
+                voice.busy or voice.recently_spoke or (listener is not None and listener.in_speech)))
+            if frozen:                                 # show the same frame while you ask and it answers
+                tick = time.monotonic()
+                frame = latest
+                time.sleep(1 / play_fps)
+                paused_for += time.monotonic() - tick
+            else:
+                ok, frame = cap.read()
+                if not ok:
+                    print("End of the video." if video_file else "Camera stopped sending frames.",
+                          file=sys.stderr)
+                    break
+                if play_fps:                           # a file: wait so it plays at its real speed
+                    frames_read += 1
+                    delay = started + paused_for + frames_read / play_fps - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
             now = time.monotonic()
             latest = frame
 
@@ -613,7 +670,7 @@ def run_stream(args) -> None:
                 status, color = f"{args.model}  {current.latency_s:.1f}s", (0, 255, 0)
             else:
                 status, color = args.model, (255, 255, 255)
-            status = f"REC {fmt_time(now - started)}  " + status
+            status = f"REC {fmt_time(now - started)}  " + ("PAUSED for your question  " if frozen else "") + status
             chat_lines = voice_status = None
             voice_color = (255, 255, 255)
             if voice:
