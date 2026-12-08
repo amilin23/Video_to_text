@@ -1,0 +1,4 @@
+# Only for pipecat_session.py (the Pipecat test). Install on top of requirements.txt:
+#   pip install -r requirements-pipecat.txt
+pipecat-ai[elevenlabs,openai,silero]>=1.18
+pyaudio>=0.2.14     # Pipecat's local microphone and speaker

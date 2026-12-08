@@ -219,6 +219,41 @@ Needs `pip install -r requirements.txt` (adds `websockets`) and an ElevenLabs ke
 **Speech to Text**. The log has `first_text_s` (until Qwen's first words), `llm_s` (whole answer) and
 `to_first_audio_s` (from the end of your question to the first sound).
 
+## Pipecat test (`pipecat_session.py`, branch `pipecat-test`)
+
+The same Qwen + ElevenLabs method, rebuilt on **Pipecat**, an open-source framework for fast voice
+conversations, to see how much the "plumbing" alone can speed it up:
+
+```
+microphone ─► ElevenLabs realtime speech-to-text ─► Qwen (question + the frame from when you started asking)
+           ─► ElevenLabs streaming text-to-speech ─► speakers        (Silero voice detection ends your turn)
+```
+
+Every step streams into the next, ElevenLabs speaks over one open connection, and Pipecat measures
+where the time goes. You just talk; the bot's own voice is never taken as a question.
+
+**Setup**
+
+```powershell
+pip install -r requirements.txt -r requirements-pipecat.txt
+```
+
+`pyaudio` is Pipecat's microphone and speaker; on Windows `pip install pyaudio` installs a ready-made
+build. Use `KEYS = 'private'` (APIGate's token login is not supported in this test). The same
+`settings.py` applies: `STREAM_VIDEO`, `PAUSE_ON_QUESTION`, `CHAT_MAX_SIDE`, `CHAT_MAX_TOKENS`, `EXTRA_BODY`,
+`LANGUAGE`, `VOICE_ID`, `TTS_MODEL`, the `TTS_*` voice settings, `STT_KEYTERMS`, `LISTEN_SILENCE`,
+`LISTEN_MIN_SPEECH_MS`, `LISTEN_FILTER_NOISE`.
+
+**Run**
+
+```powershell
+python pipecat_session.py
+```
+
+Keys: **M** mute your microphone, **Q** / **Esc** end. Results: `results_pipecat/<source>_<time>.mp4`
+(no sound) and `.jsonl`; each turn has `after_speech_s` (your last word to the first sound) and
+`breakdown`, Pipecat's split of that time (waiting for the end of speech, transcription, Qwen, speech).
+
 ## Talking to the model
 
 Stream mode only. Press **V**, ask a question, press **V** again. The window shows what
