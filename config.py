@@ -46,6 +46,11 @@ DEFAULTS = {
     "chat_frames": 2,
     "chat_max_tokens": 250,
     "chat_prompt": None,
+    # knowledge base for spoken questions (knowledge.py)
+    "knowledge_dir": "knowledge",
+    "knowledge_max_chars": 12000,
+    "knowledge_top_k": 5,
+    "knowledge_max_images": 2,
 }
 
 # Settings that live only in .env. Each setting has exactly one home, so a value in settings.py
@@ -54,6 +59,13 @@ ENV_ONLY = {"KEYS": "KEYS", "MODEL": "QWEN_MODEL or APIGATE_MODEL", "BASE_URL": 
             "VOICE_ID": "VOICE_ID", "TTS_MODEL": "TTS_MODEL"}
 KEYS = ("private", "public")    # KEYS in .env: own provider or TM APIGate
 DEFAULT_TTS_MODEL = "eleven_flash_v2_5"
+
+
+def resolve_knowledge_dir(folder: str | None) -> str | None:
+    """KNOWLEDGE_DIR as a path: relative names are inside the project folder. None/'' = off."""
+    if not folder:
+        return None
+    return folder if os.path.isabs(folder) else os.path.join(HERE, folder)
 
 
 def list_videos(folder: str) -> list[str]:

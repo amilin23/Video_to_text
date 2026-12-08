@@ -25,7 +25,9 @@ ENV_FILES = (".env", ".env.public", ".env.private")     # local credential files
 FORBIDDEN = re.compile(
     r"(^|/)(\.env(\.(?!example$)[^/]*)?|settings\.py|settings\.local\.json|\.venv|venv)(/|$)"
     r"|^(results|results_stream)/"
-    r"|\.(mp4|mov|avi|mkv|webm|m4v|jsonl|pem|pfx|key)$", re.IGNORECASE)
+    r"|^knowledge/(?!(README\.md|example_faq\.csv|example_cpe_kb\.csv)$)"
+    r"|\.(mp4|mov|avi|mkv|webm|m4v|jsonl|pem|pfx|p12|key|wav|mp3|m4a|flac|ogg|pcm|log|db|sqlite|sqlite3)$",
+    re.IGNORECASE)
 
 TOKEN_PATTERNS = re.compile(
     r"(?<![A-Za-z0-9])sk[_-][A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}"

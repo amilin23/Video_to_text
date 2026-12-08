@@ -1,0 +1,7 @@
+category,label,keywords,answer,image,image_desc
+status,info,"LOS red, LOS merah, lampu merah, no internet, tiada internet, loss of signal","Replace with your checked answer, e.g. what a red LOS light means and the steps to take.",images/cpe_los_red.jpg,
+status,good,"all lights normal, lampu normal, PON green, internet ok","Replace: what normal lights look like on this model.",images/cpe_status_normal.jpg,
+condition,good,"good condition, keadaan baik, clean, no damage","Replace: what a CPE in good condition looks like.",images/cpe_condition_good.jpg,
+condition,bad,"bad condition, rosak, burn mark, crack, dusty, berhabuk, water damage","Replace: what counts as damage and what to do (e.g. replace the unit, report code).",images/cpe_condition_bad.jpg,
+installation,good,"tidy, kemas, neat cables, cable tie, wall mounted, pemasangan kemas","Replace: your installation standard (mounting, cable routing, labels).",images/cpe_install_tidy.jpg,
+installation,bad,"messy, bersepah, tangled cables, kabel berselirat, hanging cable, sharp fibre bend","Replace: what is not acceptable and how to fix it.",images/cpe_install_messy.jpg,

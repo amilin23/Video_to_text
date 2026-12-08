@@ -137,6 +137,19 @@ CHAT_MAX_TOKENS = 250
 # no lists, says so when unsure).
 CHAT_PROMPT = None
 
+# Knowledge base: your manuals, procedures and FAQ, used when answering questions.
+# Put .md, .txt or .csv (question,answer) files in this folder; see knowledge/README.md.
+# '' = off. If all of it fits in KNOWLEDGE_MAX_CHARS it is sent with every question, otherwise
+# only the KNOWLEDGE_TOP_K best-matching pieces are sent. 12000 characters is about 3000 tokens.
+KNOWLEDGE_DIR = 'knowledge'
+KNOWLEDGE_MAX_CHARS = 12000
+KNOWLEDGE_TOP_K = 5
+
+# Reference photos from the image table (build_kb.py) sent with each question, best match first.
+# When the best match is a good or bad example, the other kind is added so the model can compare.
+# Each photo adds about 0.2 s. 0 = no photos.
+KNOWLEDGE_MAX_IMAGES = 2
+
 # ------------------------------- stream mode only -----------------------------------
 
 # Draw YOLO boxes and pass the labels to Qwen. None = off, 'yolov8n.pt' = on
