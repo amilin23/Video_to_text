@@ -56,7 +56,8 @@ CHAT_SYSTEM_PROMPT = (
     "spoken questions about what is in view. Your answer is read aloud, so: reply in one to three "
     "short sentences, plain words only, no lists, no markdown, no emoji. Use the camera image to "
     "answer. If the image does not show what is asked, or you are unsure, say so briefly instead "
-    "of guessing. Never invent equipment models, settings or procedures."
+    "of guessing. Never invent equipment models, settings or procedures. Start with the direct "
+    "answer in a few words (for example: 'It is the ONU.'), then add a detail only if it helps."
 )
 
 LANGUAGE_HINTS = {
@@ -307,19 +308,26 @@ class QwenClient:
         system_prompt: str | None,
         max_tokens: int | None,
         scene_age_s: float | None,
+        intro: str | None = None,
+        max_side: int | None = None,
     ) -> dict[str, Any]:
-        """The chat request for a spoken question (shared by answer() and answer_stream())."""
+        """The chat request for a spoken question (shared by answer() and answer_stream()).
+
+        intro     replaces the default sentence that introduces the frames (e.g. which frame is
+                  from the moment the question was asked)
+        max_side  frame size for this question (smaller = Qwen starts answering sooner)
+        """
         system = (system_prompt or CHAT_SYSTEM_PROMPT) + " " + LANGUAGE_HINTS.get(language, LANGUAGE_HINTS["auto"])
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for past_question, past_answer in history:
             messages += [{"role": "user", "content": past_question},
                          {"role": "assistant", "content": past_answer}]
 
-        if frames:
+        if not frames:
+            intro = "No camera image is available right now."
+        elif not intro:
             intro = ("Here is the current view from the camera." if len(frames) == 1 else
                      f"Here are the {len(frames)} most recent camera frames, oldest first.")
-        else:
-            intro = "No camera image is available right now."
         if scene:
             if scene_age_s is not None:
                 # The description can be several seconds older than the frames: say so, so the
@@ -330,7 +338,7 @@ class QwenClient:
                 intro += f" Automatic description of the video so far: {scene!r}."
         content: list[dict[str, Any]] = [{"type": "text", "text": intro}]
         for frame in frames:
-            content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, self.max_side)}})
+            content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, max_side or self.max_side)}})
         content.append({"type": "text", "text": f"Question: {question}"})
         messages.append({"role": "user", "content": content})
 
@@ -352,6 +360,8 @@ class QwenClient:
         system_prompt: str | None = None,
         max_tokens: int | None = None,
         scene_age_s: float | None = None,
+        intro: str | None = None,
+        max_side: int | None = None,
     ) -> tuple[str, float]:
         """Answer a (spoken) question about what the camera sees. Returns (text, seconds).
 
@@ -361,7 +371,7 @@ class QwenClient:
         scene_age_s  how old that description is (the prompt then says to trust the newer images)
         """
         payload = self._answer_payload(question, frames, history, scene, language, system_prompt,
-                                       max_tokens, scene_age_s)
+                                       max_tokens, scene_age_s, intro, max_side)
         text, latency = self._complete(payload)
         if "</think>" in text:                    # thinking mode: keep only what follows it
             text = text.rsplit("</think>", 1)[1]
@@ -380,6 +390,8 @@ class QwenClient:
         system_prompt: str | None = None,
         max_tokens: int | None = None,
         scene_age_s: float | None = None,
+        intro: str | None = None,
+        max_side: int | None = None,
     ) -> Iterator[str]:
         """Like answer(), but yields the answer in pieces while the model writes it.
 
@@ -387,7 +399,7 @@ class QwenClient:
         The first sentence can then be spoken while the rest is still being written.
         """
         payload = {**self._answer_payload(question, frames, history, scene, language, system_prompt,
-                                          max_tokens, scene_age_s), "stream": True}
+                                          max_tokens, scene_age_s, intro, max_side), "stream": True}
         try:
             r = self._post(payload, stream=True)
         except requests.RequestException as exc:

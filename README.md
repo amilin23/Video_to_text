@@ -199,6 +199,18 @@ What changed, and why it is faster and better in step with the video:
 | Older description is labelled | (when `INTERVAL` > 0) | The question says how old the description is and to trust the newer images |
 | Clean frames | (always) | The on-screen text is no longer drawn into the frames sent to Qwen |
 
+More fixes, each a setting in `settings.py`:
+
+| Problem | Setting | What it does |
+|---|---|---|
+| Answer about a later moment than the question | `PAUSE_ON_QUESTION = True` | Video files pause on the frame where you start asking and go on after the answer; Qwen gets that frame, labelled as the question's moment |
+| Slow first words | `CHAT_MAX_SIDE = 448` | Smaller frame with questions, so Qwen starts answering sooner (descriptions keep `MAX_SIDE`) |
+| Slow first words | (always) | Qwen is told to start with the direct answer, and the first phrase is spoken at its first comma |
+| Background noise | `LISTEN_FILTER_NOISE`, `LISTEN_VAD_THRESHOLD`, `LISTEN_MIN_SPEECH_MS`, `MIN_QUESTION_WORDS` | ElevenLabs filters background sound, needs clear speech, ignores short sounds; one-word "questions" are ignored |
+| Voice sounds like a different accent | `TTS_STABILITY`, `TTS_SIMILARITY`, `TTS_STYLE`, `TTS_SPEAKER_BOOST`, `TTS_LANGUAGE` | Sent with every spoken answer. `TTS_LANGUAGE = 'ms'` reads English with Malay pronunciation (Flash/Turbo v2.5 and v3, not Multilingual v2) |
+
+The log also has `after_speech_s`: from your last word to the first sound of the answer.
+
 The microphone is not sent while an answer is being worked on or spoken (and half a second after),
 so the answer coming out of the speakers is never taken as a new question. Use headphones anyway.
 To go back to the older way: `LISTEN = 'key'`, `INTERVAL = 3`, `STREAM_ANSWER = False`.

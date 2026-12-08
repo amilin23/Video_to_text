@@ -74,15 +74,24 @@ def speech_text(text: str, max_chars: int) -> str:
 _SENTENCE_END = re.compile(r"[.!?\u3002](?:[\"')\]]*)\s+|\n+")
 
 
-def split_sentences(text: str, min_chars: int = 12) -> tuple[list[str], str]:
+_PHRASE_END = re.compile(r"[,;:\u2013\u2014](?:\s+)")
+
+
+def split_sentences(text: str, min_chars: int = 12, first: bool = False) -> tuple[list[str], str]:
     """Split finished sentences off the front of text that is still being written.
 
     Returns (finished sentences, the unfinished rest). A sentence only counts as finished once a
     space or line break follows its full stop, so "3.5" or "e.g." mid-sentence is not cut. Very short
     pieces ("Yes.") are kept with the next one unless they are all there is.
+    first=True (nothing spoken yet): a long first sentence may also be cut at a comma, after 25
+    characters or more, so the first words are spoken sooner.
     """
     sentences: list[str] = []
     start = 0
+    if first and not _SENTENCE_END.search(text):
+        for m in _PHRASE_END.finditer(text):
+            if len(text[:m.end()].strip()) >= 25:
+                return [text[:m.end()].strip()], text[m.end():]
     for m in _SENTENCE_END.finditer(text):
         piece = text[start:m.end()].strip()
         if len(piece) >= min_chars or (piece and not sentences and m.end() == len(text)):
@@ -98,13 +107,19 @@ class ElevenLabs:
 
     def __init__(self, api_key: str | None, voice_id: str | None = None,
                  tts_model: str = "eleven_flash_v2_5", stt_model: str = "scribe_v2",
-                 base_url: str | None = None, timeout_s: float = 60) -> None:
+                 base_url: str | None = None, timeout_s: float = 60,
+                 voice_settings: dict | None = None, language_code: str | None = None) -> None:
         if not api_key:
             raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in your .env file.")
         self.base_url = (base_url or ELEVENLABS_URL).rstrip("/")
         self.voice_id = voice_id or DEFAULT_VOICE_ID
         self.tts_model, self.stt_model = tts_model, stt_model
         self.timeout_s = timeout_s
+        # stability / similarity_boost / style / use_speaker_boost: sent with every spoken answer so
+        # the voice keeps its own character (None = the voice's saved defaults)
+        self.voice_settings = voice_settings
+        # e.g. 'ms': read the text with Malay pronunciation (Flash / Turbo v2.5 and v3 only)
+        self.language_code = language_code
         # One Session keeps the connection open, so later requests skip the TLS handshake
         self.session = requests.Session()
         self.session.headers["xi-api-key"] = api_key
@@ -146,6 +161,15 @@ class ElevenLabs:
         self._check(r, "speech-to-text")
         return str(r.json().get("text", "")).strip()
 
+    def tts_body(self, text: str) -> dict:
+        """The text-to-speech request: text, model, and the voice settings / language when set."""
+        body: dict = {"text": text, "model_id": self.tts_model}
+        if self.voice_settings:
+            body["voice_settings"] = self.voice_settings
+        if self.language_code:
+            body["language_code"] = self.language_code
+        return body
+
     def speak_stream(self, text: str) -> Iterator[bytes]:
         """Start text-to-speech and return an iterator of 16-bit mono PCM chunks (22.05 kHz).
 
@@ -154,7 +178,7 @@ class ElevenLabs:
         try:
             r = self.session.post(f"{self.base_url}/v1/text-to-speech/{self.voice_id}/stream",
                                   params={"output_format": f"pcm_{PCM_RATE}"},
-                                  json={"text": text, "model_id": self.tts_model},
+                                  json=self.tts_body(text),
                                   timeout=self.timeout_s, stream=True)
         except requests.RequestException as exc:
             raise VoiceError(f"Could not reach ElevenLabs: {exc}") from exc
@@ -362,6 +386,7 @@ class VoiceChat:
         self.ask_stream = ask_stream
         self._cut_speech = threading.Event()
         self._spoke_until = 0.0
+        self._speech_end: float | None = None
         self.state = "idle"
         self.question = self.answer = self.error = self.notice = None
         self._thread: threading.Thread | None = None
@@ -425,12 +450,15 @@ class VoiceChat:
         if self.state == "listening" and self.recorder.seconds >= self.max_record_s:
             self._finish(context)
 
-    def ask_text(self, question: str, context=None) -> bool:
-        """Keyboard fallback: ask a typed question. Returns False if busy or empty."""
+    def ask_text(self, question: str, context=None, speech_end: float | None = None) -> bool:
+        """Ask a question as text (typed, or heard by the always-listening microphone).
+        Returns False if busy or empty. speech_end = when you stopped talking (time.monotonic()),
+        so the log can say how long you waited from your last word to the first sound."""
         question = question.strip()
         if not question or self.busy:
             return False
         self.question = self.answer = self.error = self.notice = None
+        self._speech_end = speech_end
         self._start(None, question, context)
         return True
 
@@ -452,7 +480,7 @@ class VoiceChat:
 
     def _finish(self, context) -> None:
         wav = self.recorder.stop()
-        self._released = time.monotonic()
+        self._released = self._speech_end = time.monotonic()      # V pressed = you stopped talking
         self._start(wav, None, context)
 
     def _start(self, wav: bytes | None, question: str | None, context) -> None:
@@ -520,6 +548,8 @@ class VoiceChat:
             self._fail(exc)
         if self._first_audio is not None:
             entry["to_first_audio_s"] = round(self._first_audio - self._released, 2)
+            if self._speech_end is not None:          # from your last word, incl. speech-to-text
+                entry["after_speech_s"] = round(self._first_audio - self._speech_end, 2)
         self._spoke_until = time.monotonic()
 
     def _mark_first_audio(self) -> None:
@@ -548,7 +578,7 @@ class VoiceChat:
                 self.answer = text.strip()                # the answer grows on screen
                 if more:
                     pending += piece
-                    ready, pending = split_sentences(pending)
+                    ready, pending = split_sentences(pending, first=entry["spoken_chars"] == 0)
                     for sentence in ready:
                         if not self._queue_sentence(sentence, sentences, entry):
                             more = False
@@ -635,6 +665,8 @@ class VoiceChat:
         fetcher.join(5)
         if self._first_audio is not None:
             entry["to_first_audio_s"] = round(self._first_audio - self._released, 2)
+            if self._speech_end is not None:          # from your last word, incl. speech-to-text
+                entry["after_speech_s"] = round(self._first_audio - self._speech_end, 2)
         self._spoke_until = time.monotonic()
 
 
@@ -668,6 +700,8 @@ class RealtimeListener:
     def __init__(self, api_key: str, on_question: Callable[[str], None], *,
                  on_speech_start: Callable[[], None] | None = None, hold: Callable[[], bool] | None = None,
                  language: str = "auto", keyterms: Iterable[str] = (), silence_s: float = 0.6,
+                 filter_noise: bool = False, vad_threshold: float | None = None,
+                 min_speech_ms: int | None = None,
                  model: str = REALTIME_STT_MODEL, connect=None, url: str = REALTIME_STT_URL) -> None:
         if not api_key:
             raise VoiceError("Always listening needs ELEVENLABS_API_KEY in .env.")
@@ -677,6 +711,13 @@ class RealtimeListener:
         # Realtime keyterms: at most 50, each at most 20 characters
         self.keyterms = [t for t in keyterms if t and len(t) <= 20][:50]
         self.silence_s = min(max(silence_s, 0.3), 3.0)
+        # Background noise: ElevenLabs removes background sound before transcribing (filter_noise);
+        # vad_threshold 0.1-0.9 = how clearly someone must speak to count (higher ignores more);
+        # min_speech_ms = sounds shorter than this (a cough, a click) are not speech
+        self.filter_noise = filter_noise
+        self.vad_threshold = None if vad_threshold is None else min(max(vad_threshold, 0.1), 0.9)
+        self.min_speech_ms = min_speech_ms
+        self.last_speech_at = 0.0          # when the words last changed: about when you stopped
         self._connect = connect
         self.paused = False
         self.ready = False
@@ -693,6 +734,12 @@ class RealtimeListener:
     def url(self) -> str:
         params = [("model_id", self.model), ("audio_format", f"pcm_{LISTEN_RATE}"),
                   ("commit_strategy", "vad"), ("vad_silence_threshold_secs", str(self.silence_s))]
+        if self.vad_threshold is not None:
+            params.append(("vad_threshold", str(self.vad_threshold)))
+        if self.min_speech_ms:
+            params.append(("min_speech_duration_ms", str(int(self.min_speech_ms))))
+        if self.filter_noise:
+            params.append(("filter_background_audio", "true"))
         if self.language and self.language != "auto":
             params.append(("language_code", self.language))
         params += [("keyterms", term) for term in self.keyterms]
@@ -732,6 +779,11 @@ class RealtimeListener:
     @property
     def held(self) -> bool:
         return self.paused or bool(self.hold and self.hold())
+
+    @property
+    def in_speech(self) -> bool:
+        """True from the first heard words until the question is complete."""
+        return self._in_speech
 
     def status(self) -> str:
         if self.error:
@@ -821,6 +873,8 @@ class RealtimeListener:
                 self._in_speech = True
                 if self.on_speech_start:
                     self.on_speech_start()
+            if text != self.partial:
+                self.last_speech_at = time.monotonic()
             self.partial = text
         elif kind == "committed_transcript":
             text = str(message.get("text") or "").strip()
