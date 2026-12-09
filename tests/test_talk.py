@@ -149,7 +149,8 @@ def test_service_settings():
     assert values["stt"] == {"language": "ms", "keyterms": ["ONU", "LOS"]}
     assert values["vad"] == {"stop_secs": 0.6, "start_secs": 0.3}
     assert values["llm"]["extra"] == {"extra_body": {"a": 1}} and values["llm"]["max_tokens"] == 250
-    assert values["tts"] == {"voice": None, "model": "eleven_flash_v2_5"}
+    assert values["tts"] == {"voice": "21m00Tcm4TlvDq8ikWAM", "model": "eleven_flash_v2_5"}  # VOICE_ID empty
+    assert talk.service_settings(make_args(voice_id="abc"))["tts"]["voice"] == "abc"
     assert talk.service_settings(make_args())["stt"]["language"] is None      # auto
 
 

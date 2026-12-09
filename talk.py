@@ -31,6 +31,7 @@ import numpy as np
 from config import STREAM_FOLDER, resolve_knowledge_dir
 from qwen_client import (CHAT_SYSTEM_PROMPT, KNOWLEDGE_INTRO, LANGUAGE_HINTS, REFERENCE_INTRO, ApiGateAuth,
                          encode_frame)
+from voice import DEFAULT_VOICE_ID
 
 FREEZE_TIMEOUT_S = 15          # go on if no answer has started this long after you began talking
 SENTENCE_ENDS = ".!?"
@@ -210,7 +211,7 @@ def service_settings(args) -> dict:
                 **({"start_secs": min_speech / 1000} if min_speech else {})},
         "llm": {"model": args.model, "temperature": args.temperature, "max_tokens": args.chat_max_tokens,
                 "extra": {"extra_body": dict(args.extra_body)} if args.extra_body else {}},
-        "tts": {"voice": args.voice_id or None, "model": args.tts_model},
+        "tts": {"voice": args.voice_id or DEFAULT_VOICE_ID, "model": args.tts_model},   # Pipecat has no default
     }
 
 
@@ -639,7 +640,8 @@ def start_talk(args, log_path: str | None, started: float, pause_on_question: bo
         print(f"Voice is off: {exc}", file=sys.stderr, flush=True)
         return None
     thread, loop_holder = start(worker, camera)
-    print(f"Voice: just talk (use headphones). Voice {args.voice_id or 'default'}, speech model {args.tts_model}.",
+    print(f"Voice: just talk (use headphones). Voice {args.voice_id or DEFAULT_VOICE_ID + ' (default)'}, "
+          f"speech model {args.tts_model}.",
           flush=True)
     return Talk(camera, log, worker, thread, loop_holder)
 
