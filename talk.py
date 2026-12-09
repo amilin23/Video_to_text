@@ -4,8 +4,8 @@
                ─► Qwen ─► ElevenLabs voice ─► headphones
 
 Only the sound while someone talks is sent to ElevenLabs (with a moment just before it).
-STT_MODEL = 'accurate' (Scribe v2) uploads each question when you stop; 'realtime' (Scribe v2
-realtime) transcribes while you talk: a little faster, a little less accurate, with a noise filter.
+STT_MODEL = 'realtime' (default, Scribe v2 realtime) transcribes while you talk, with a noise filter;
+'accurate' (Scribe v2) uploads each question when you stop: a little slower, a little more accurate.
 Qwen's answer is streamed, and the voice starts on the first sentence while Qwen is still writing.
 
 The right frame: the moment you START talking, the frame on screen is kept. A video file
@@ -240,7 +240,7 @@ def service_settings(args) -> dict:
     """The plain values each Pipecat service gets (separate, so tests can check them)."""
     min_speech = getattr(args, "listen_min_speech_ms", None)
     keyterms = [t for t in (args.stt_keyterms or []) if t and len(t) <= 20][:50] or None
-    if getattr(args, "stt_model", "accurate") == "accurate":
+    if getattr(args, "stt_model", "realtime") == "accurate":
         # Scribe v2 takes one language or detects it. 'en+ms' = detect each time (copes with mixing).
         # "language" is always passed: None must override Pipecat's default of English.
         stt = {"model": "scribe_v2", "language": None if args.language in ("auto", "en+ms") else args.language,
@@ -349,7 +349,7 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
     values = service_settings(args)
     transport = transport or local_audio_transport()
     stt_values = {k: v for k, v in values["stt"].items() if v is not None or k == "language"}
-    if getattr(args, "stt_model", "accurate") == "accurate":
+    if getattr(args, "stt_model", "realtime") == "accurate":
         # Scribe v2: Silero cuts out each stretch of talking and only that is uploaded
         stt = _accurate_stt_class()(api_key=args.elevenlabs_key,
                                     settings=_accurate_stt_class().Settings(**stt_values))
@@ -774,7 +774,7 @@ def start_talk(args, log_path: str | None, started: float, pause_on_question: bo
     kb = load_knowledge(resolve_knowledge_dir(args.knowledge_dir))
     print(kb.summary() if kb else "Knowledge: none (add .md/.txt/.csv files to the knowledge folder).", flush=True)
     camera = CameraState(pause_on_question,
-                         NO_WORDS_S_ACCURATE if getattr(args, "stt_model", "accurate") == "accurate" else NO_WORDS_S)
+                         NO_WORDS_S_ACCURATE if getattr(args, "stt_model", "realtime") == "accurate" else NO_WORDS_S)
     log = TurnLog(log_path, started, camera, kb_on=kb is not None)
     usage = UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json"))
     try:

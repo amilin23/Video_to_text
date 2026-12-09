@@ -147,7 +147,7 @@ def test_shipped_template_loads(project):
 def test_voice_defaults(project):
     args = config.parse_args()
     assert args.voice is True and args.speak is True and args.language == "en+ms"
-    assert args.stt_model == "accurate" and args.listen_filter_noise is True
+    assert args.stt_model == "realtime" and args.listen_filter_noise is True
     assert args.listen_silence == 0.6 and args.pause_on_question is True and args.chat_max_side == 448
     assert args.tts_model == "eleven_flash_v2_5"
     assert args.elevenlabs_key is None and args.voice_id is None

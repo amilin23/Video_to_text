@@ -113,12 +113,13 @@ SPEAK = True
 LANGUAGE = 'en+ms'
 
 # Speech-to-text model:
-#   'accurate' = ElevenLabs Scribe v2, the most accurate: each question is uploaded when you stop
-#                talking (about 0.3-0.5 s slower). It detects the language each time, which handles
+#   'realtime' = ElevenLabs Scribe v2 realtime: transcribes while you talk (fastest), with the
+#                background-noise filter below. With 'en+ms' it uses English with Malay as the
+#                second language.
+#   'accurate' = Scribe v2, the most accurate: each question is uploaded when you stop talking
+#                (about 0.3-0.5 s slower). It detects the language each time, which handles
 #                English mixed with Malay; it has no background-noise filter.
-#   'realtime' = Scribe v2 realtime: transcribes while you talk (a little faster, a little less
-#                accurate). With 'en+ms' it uses English with Malay as the second language.
-STT_MODEL = 'accurate'
+STT_MODEL = 'realtime'
 
 # Realtime only: ElevenLabs removes background sound before transcribing.
 LISTEN_FILTER_NOISE = True

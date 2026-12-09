@@ -35,7 +35,7 @@ def make_args(**over):
                   voice_id=None, tts_model="eleven_flash_v2_5", stt_keyterms=["ONU", "LOS"],
                   listen_silence=0.6, listen_min_speech_ms=300, keys="private", api_key="k",
                   base_url="https://qwen.example/v1", speak=True, max_speech_chars=0, daily_char_limit=0,
-                  elevenlabs_key="el", timeout=30, stt_model="accurate", listen_filter_noise=True)
+                  elevenlabs_key="el", timeout=30, stt_model="realtime", listen_filter_noise=True)
     values.update(over)
     return SimpleNamespace(**values)
 
@@ -180,8 +180,10 @@ def test_without_a_knowledge_base_only_the_frame_is_added():
 
 def test_service_settings():
     values = talk.service_settings(make_args(language="ms", extra_body={"a": 1}))
-    assert values["stt"] == {"model": "scribe_v2", "language": "ms", "keyterms": ["ONU", "LOS"],
-                             "tag_audio_events": False}                 # accurate is the default
+    assert values["stt"] == {"language": "ms", "secondary_languages": None, "keyterms": ["ONU", "LOS"],
+                             "filter_background_audio": True}           # realtime is the default
+    accurate = talk.service_settings(make_args(language="ms", stt_model="accurate"))["stt"]
+    assert accurate == {"model": "scribe_v2", "language": "ms", "keyterms": ["ONU", "LOS"], "tag_audio_events": False}
     assert values["vad"] == {"stop_secs": 0.6, "start_secs": 0.3}
     assert values["llm"]["extra"] == {"extra_body": {"a": 1}} and values["llm"]["max_tokens"] == 250
     assert values["tts"] == {"voice": "21m00Tcm4TlvDq8ikWAM", "model": "eleven_flash_v2_5"}  # VOICE_ID empty
@@ -189,7 +191,7 @@ def test_service_settings():
 
 
 def test_english_with_malay():
-    accurate = talk.service_settings(make_args(language="en+ms"))["stt"]
+    accurate = talk.service_settings(make_args(language="en+ms", stt_model="accurate"))["stt"]
     assert accurate["language"] is None                 # Scribe v2 detects each time (copes with mixing)
     realtime = talk.service_settings(make_args(language="en+ms", stt_model="realtime",
                                                listen_filter_noise=True))["stt"]

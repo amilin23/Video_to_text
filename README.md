@@ -175,8 +175,8 @@ while Qwen is still writing the rest.
 
 | `STT_MODEL` | How | Use when |
 |---|---|---|
-| `'accurate'` (default) | ElevenLabs Scribe v2, the most accurate. Each question is uploaded when you stop talking | Accuracy matters most (about 0.3 to 0.5 s slower) |
-| `'realtime'` | Scribe v2 realtime: transcribes while you talk, with ElevenLabs' background-noise filter (`LISTEN_FILTER_NOISE`) | Speed matters most; noisy places |
+| `'realtime'` (default) | ElevenLabs Scribe v2 realtime: transcribes while you talk, with ElevenLabs' background-noise filter (`LISTEN_FILTER_NOISE`) | Speed matters most; noisy places |
+| `'accurate'` | Scribe v2, the most accurate. Each question is uploaded when you stop talking | Accuracy matters most (about 0.3 to 0.5 s slower) |
 
 `LANGUAGE = 'en+ms'` (default): English first, Malay understood too. Answers are in English, or in
 Malay when the whole question is Malay. With `'accurate'` the language is detected for each question
