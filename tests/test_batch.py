@@ -84,3 +84,60 @@ def test_fmt_time():
     assert live_camera.fmt_time(12.3) == "0:12"
     assert live_camera.fmt_time(65) == "1:05"
     assert live_camera.fmt_time(3725) == "1:02:05"
+
+
+class FakeWindow:
+    """Stands in for OpenCV's window: records what is shown and can press q after a few frames."""
+
+    def __init__(self, monkeypatch, press_q_after=None):
+        self.shown, self.waits, self.destroyed = [], [], 0
+        self.press_q_after = press_q_after
+        monkeypatch.setattr(live_camera.cv2, "imshow", lambda name, frame: self.shown.append(name))
+        monkeypatch.setattr(live_camera.cv2, "waitKey", self.wait_key)
+        monkeypatch.setattr(live_camera.cv2, "destroyWindow", lambda name: self.destroy())
+        monkeypatch.setattr(live_camera.cv2, "destroyAllWindows", lambda: self.destroy())
+
+    def wait_key(self, ms):
+        self.waits.append(ms)
+        if self.press_q_after is not None and len(self.waits) == self.press_q_after:
+            return ord("q")
+        return -1
+
+    def destroy(self):
+        self.destroyed += 1
+
+
+def test_display_shows_progress_then_plays_the_result_at_normal_speed(tmp_path, monkeypatch):
+    window = FakeWindow(monkeypatch)
+    args = SimpleNamespace(frames=4, frame_gap=0.5, interval=2.0, model="m", no_display=False)
+    monkeypatch.setattr(live_camera, "BATCH_FOLDER", str(tmp_path / "results"))
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, seconds=6)                                   # 60 frames at 10 fps, 3 pieces
+    live_camera.run_batch_video(str(clip), FakeClient(), args)
+
+    # pass 1: "Analysing ..." and "done" for each of the 3 pieces, without waiting
+    # pass 2: all 60 frames shown, each waiting one frame's time (100 ms at 10 fps)
+    assert len(window.shown) == 3 * 2 + 60
+    assert window.waits[:6] == [1] * 6 and window.waits[6:] == [100] * 60
+    assert window.destroyed == 1
+
+
+def test_q_stops_watching_but_the_whole_video_is_still_saved(tmp_path, monkeypatch):
+    window = FakeWindow(monkeypatch, press_q_after=6 + 10)        # q on the 10th played frame
+    args = SimpleNamespace(frames=4, frame_gap=0.5, interval=2.0, model="m", no_display=False)
+    monkeypatch.setattr(live_camera, "BATCH_FOLDER", str(tmp_path / "results"))
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, seconds=6)
+    live_camera.run_batch_video(str(clip), FakeClient(), args)
+
+    assert len(window.shown) == 6 + 10                            # nothing shown after q
+    video = next((tmp_path / "results").glob("*.mp4"))
+    cap = cv2.VideoCapture(str(video))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 60           # but every frame written
+    cap.release()
+
+
+def test_no_window_without_display(tmp_path, monkeypatch):
+    window = FakeWindow(monkeypatch)
+    run(tmp_path, monkeypatch, FakeClient(), seconds=4)           # ARGS has no DISPLAY setting
+    assert window.shown == [] and window.waits == []

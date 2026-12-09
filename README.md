@@ -129,7 +129,7 @@ python live_camera.py
 | | `MODE=batch` | `MODE=stream` |
 |---|---|---|
 | Input | Every video in `videos/` (`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v`) | Your webcam |
-| What happens | Each video is split into pieces of `INTERVAL` seconds; every piece is analysed, then the answer is drawn on the piece it describes. No window. | Live window with the model's latest answer, refreshed every few seconds |
+| What happens | Each video is split into pieces of `INTERVAL` seconds; every piece is analysed, then the answer is drawn on the piece it describes. With `DISPLAY = True` a window shows each piece as it is analysed, then plays the result at normal speed while it is saved (**q** / **Esc** stops watching, the video is still saved). | Live window with the model's latest answer, refreshed every few seconds |
 | Output folder | `results/` | `results_stream/` |
 | Video output | `<video>_<date-time>.mp4` | `webcam0_<date-time>.mp4` |
 | JSON output | `<video>_<date-time>.jsonl` | `webcam0_<date-time>.jsonl` |
@@ -228,7 +228,7 @@ voice question adds one line with `"type": "voice"`:
 | `EXTRA_BODY` | Extra request fields; by default turns the model's thinking off |
 | `MAX_TOKENS`, `TEMPERATURE`, `TIMEOUT` | Answer length, randomness, seconds to wait |
 | `YOLO` | Stream: `'yolov8n.pt'` = also draw object boxes (requires `pip install ultralytics`) |
-| `DISPLAY`, `MAX_RUNTIME` | Stream: show window, stop after N seconds |
+| `DISPLAY`, `MAX_RUNTIME` | Show the window (stream, and batch progress + playback; `False` = no window), stop after N seconds (stream) |
 | `VOICE`, `SPEAK`, `LANGUAGE` | Voice on/off, spoken answers on/off, `'auto'` / `'en'` / `'ms'` |
 | `STT_KEYTERMS`, `STT_PROVIDER` | Words to favour when transcribing; `'elevenlabs'` or `'whisper'` |
 | `MAX_SPEECH_CHARS`, `DAILY_CHAR_LIMIT` | Credit limits, see above |

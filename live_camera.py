@@ -347,8 +347,18 @@ def analyse_segments(path: str, fps: float, client: QwenClient, args, log_out: s
     FRAMES frames, spread evenly over the segment, are sent per request, so no part of the
     video is skipped (including a short last segment). Appends (Analysis | None, error | None)
     to results, one per segment; the list is passed in so Ctrl+C keeps what is already done.
+    With DISPLAY = True a window shows which piece is being analysed and then its answer.
     """
     segment = segment_seconds(args)
+    show = not getattr(args, "no_display", True)
+
+    def preview(frame: np.ndarray, analysis: Analysis | None, status: str, color: tuple[int, int, int]) -> None:
+        """One still frame per piece: the analysis waits for Qwen, so this is progress, not video."""
+        if show:
+            shown = frame.copy()
+            draw_overlay(shown, analysis, status, color)
+            cv2.imshow(WINDOW, shown)
+            cv2.waitKey(1)
     name = os.path.basename(path)
     previous: str | None = None
     picked: list[tuple[float, np.ndarray]] = []
@@ -363,6 +373,7 @@ def analyse_segments(path: str, fps: float, client: QwenClient, args, log_out: s
             return
         times = {"video": name, "t_start": round(current_segment * segment, 2), "t_end": round(end, 2)}
         label = f"{fmt_time(times['t_start'])}-{fmt_time(end)}"
+        preview(picked[-1][1], None, f"Analysing {label} ...", (0, 255, 255))
         try:
             result = client.analyze([f for _, f in picked], picked[-1][0] - picked[0][0], previous)
         except QwenError as exc:
@@ -373,6 +384,7 @@ def analyse_segments(path: str, fps: float, client: QwenClient, args, log_out: s
             results.append((result, None))
             previous = result.description
             report(result, args.model, log_out, label=label, **times)
+            preview(picked[-1][1], result, f"{label}  done ({result.latency_s:.1f}s)", (0, 255, 0))
 
     cap = cv2.VideoCapture(path)
     try:
@@ -397,12 +409,16 @@ def analyse_segments(path: str, fps: float, client: QwenClient, args, log_out: s
 
 
 def render_segments(path: str, fps: float, video_out: str, results: list, args) -> None:
-    """Pass 2: write the video again with each answer drawn on the segment it describes."""
+    """Pass 2: write the video again with each answer drawn on the segment it describes.
+    With DISPLAY = True it also plays in a window at normal speed (q / Esc stops watching; the
+    video is still saved)."""
     segment = segment_seconds(args)
     name = os.path.splitext(os.path.basename(path))[0]
     cap = cv2.VideoCapture(path)
     writer = None
     index = 0
+    show = not getattr(args, "no_display", True)
+    delay_ms = max(1, round(1000 / fps))       # one frame's time, so it plays at normal speed
     try:
         while True:
             ok, frame = cap.read()
@@ -421,10 +437,18 @@ def render_segments(path: str, fps: float, video_out: str, results: list, args) 
             if writer is None:
                 writer = open_writer(video_out, fps, frame)
             writer.write(frame)
+            if show:
+                cv2.imshow(WINDOW, frame)
+                key = cv2.waitKey(delay_ms) & 0xFF
+                if key in (ord("q"), 27):      # q / Esc: stop watching, keep saving
+                    show = False
+                    cv2.destroyWindow(WINDOW)
     finally:
         cap.release()
         if writer is not None:
             writer.release()
+        if show:
+            cv2.destroyAllWindows()
 
 
 def run_batch_video(path: str, client: QwenClient, args) -> None:
