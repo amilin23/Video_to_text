@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 
 import live_camera
 from qwen_client import Analysis, QwenError
@@ -141,3 +142,59 @@ def test_no_window_without_display(tmp_path, monkeypatch):
     window = FakeWindow(monkeypatch)
     run(tmp_path, monkeypatch, FakeClient(), seconds=4)           # ARGS has no DISPLAY setting
     assert window.shown == [] and window.waits == []
+
+
+class PausingTalk:
+    """A fake conversation: you start talking on the 10th played frame, the answer ends 5 frames later."""
+
+    def __init__(self, window):
+        from talk import CameraState
+        self.camera = CameraState()
+        self.camera.listening = False
+        self.log = SimpleNamespace(path=None)
+        self.window = window
+        self.paused_frames = 0
+        self.lines = None
+
+    def overlay(self):
+        return None, "mic on: just talk", (0, 255, 0)
+
+    def toggle_mic(self):
+        pass
+
+    def busy(self):
+        return self.camera.frozen or self.camera.bot_speaking
+
+    def tick(self):
+        played = len(self.window.shown) - 6
+        if played == 10 and not self.camera.frozen and self.camera.question_frame is None:
+            self.camera.user_started()
+        elif self.camera.frozen:
+            self.paused_frames += 1
+            if self.paused_frames == 5:
+                self.camera.bot_stopped()
+
+
+def test_talking_pauses_the_video_on_the_question_frame_without_saving_the_pause(tmp_path, monkeypatch):
+    window = FakeWindow(monkeypatch)
+    talk = PausingTalk(window)
+    original = window.wait_key
+    window.wait_key = lambda ms: (talk.tick(), original(ms))[1]
+    monkeypatch.setattr(live_camera.cv2, "waitKey", window.wait_key)
+    args = SimpleNamespace(frames=4, frame_gap=0.5, interval=2.0, model="m", no_display=False,
+                           pause_on_question=True)
+    monkeypatch.setattr(live_camera, "BATCH_FOLDER", str(tmp_path / "results"))
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, seconds=6)
+    live_camera.run_batch_video(str(clip), FakeClient(), args, talk)
+
+    frames, t = talk.camera.take_question_frames(1)
+    assert t == pytest.approx(0.9) and len(frames) == 1           # the 10th frame: where you started talking
+    assert talk.paused_frames == 5
+    assert len(window.shown) == 6 + 60 + 5                        # the paused frame was shown 5 more times
+    video = next((tmp_path / "results").glob("*.mp4"))
+    cap = cv2.VideoCapture(str(video))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 60           # the pause is not saved
+    cap.release()
+    assert talk.camera.listening is False                         # the mic closes when the video ends
+    assert talk.log.path.endswith(".jsonl")                       # questions go to this video's log

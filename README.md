@@ -23,7 +23,8 @@ video ──► a few frames every few seconds ──► APIGate (token) ──�
     **chat-completions endpoint**, plus the **name of a vision model** the gateway serves
   - **private (own provider):** an **API key**, the **base URL** (ending in `/v1`)
     and the **name of a vision model**
-- For voice (optional): an **ElevenLabs API key**, a **microphone** and **speakers**
+- For voice (optional): an **ElevenLabs API key**, a **microphone** and **headphones** (with speakers
+  the bot can hear itself)
 
 ## Setup
 
@@ -140,33 +141,54 @@ To use a second webcam in stream mode, set `CAMERA = 1`.
 
 Each run creates new files, so earlier results are never overwritten. The saved videos have no sound.
 
-**Keys in the stream window** (click the window first):
+**Keys in the window** (click the window first):
 
 | Key | Action |
 |---|---|
-| **Space** | Analyse now |
-| **A** | Turn automatic analysis on or off |
-| **V** | Talk: press, speak, press again to send. Pressing it while an answer is playing interrupts it |
-| **M** | Mute or unmute spoken answers (they stay on screen) |
-| **X** | Stop the spoken answer |
-| **Q** / **Esc** | Stop and save the recording |
+| **Space** | Analyse now (stream) |
+| **A** | Turn automatic analysis on or off (stream) |
+| **M** | Mute or unmute your microphone (both modes) |
+| **Q** / **Esc** | Stream: stop and save the recording. Batch: stop watching (the video is still saved) |
+
+There is no key for talking: just talk (see below).
 
 ## Talking to the model
 
-Stream mode only. Press **V**, ask a question, press **V** again. The window shows what
-you asked and the answer, and the answer is spoken a moment later. The model sees the
-newest camera frames, remembers the last few questions (so "which one is the biggest?"
-works), and answers in the language you used: English, Malay or a mix.
+Both modes. **No key to press: just talk.** The window shows what you asked and the answer, and the
+answer is spoken. The model remembers the last few questions (so "which one is the biggest?" works)
+and answers in the language you used: English, Malay or a mix.
 
 ```
-you speak ──► ElevenLabs speech-to-text ──► Qwen + camera frames ──► ElevenLabs voice ──► speakers
+you talk ──► ElevenLabs realtime speech-to-text ──► Qwen (question + frame + knowledge) ──► ElevenLabs voice ──► headphones
+             (Silero voice detection: when you start and when you stop)        every step streams into the next
 ```
 
-What to expect (measured on this setup): the spoken answer starts **1.3 to 1.7 seconds** after
-you press V the second time, plus however long you spoke.
+It is built on [Pipecat](https://github.com/pipecat-ai/pipecat), a framework for fast voice
+conversations (installed by `requirements.txt`). Your words are transcribed while you are still
+talking, the question is sent as soon as you pause for `LISTEN_SILENCE` seconds, Qwen's answer is
+streamed, and the voice starts on the first sentence while Qwen is still writing the rest.
+
+**The right frame.** The moment you *start* talking, the frame on screen is kept, and that is the
+frame Qwen answers about (not whatever is on screen by the time the answer comes back):
+
+- **Batch:** ask while the analysed video plays (after the analysis, `DISPLAY = True`). The video
+  pauses on the frame where you started talking (`PAUSE_ON_QUESTION`), stays paused while the answer
+  is spoken, then plays on. The pause is not written to the saved video.
+- **Stream (webcam):** Qwen gets the frame from when you started talking and, with `CHAT_FRAMES = 2`,
+  also the frame from when you stopped (in case you moved the camera onto the thing meanwhile).
+
+Qwen also gets the latest automatic description, and the knowledge-base notes and reference photos
+that match the question (see `knowledge/README.md`). Each question is logged with `frame_at_s`: the
+video time (batch) or seconds since the start (stream) of the frame that was used.
+
+Use **headphones**: the microphone is ignored while the bot speaks, but with speakers it can still
+pick up the end of its own answer. If someone else is talking nearby, press **M** to mute the mic.
 
 If the microphone is not usable, type the question in the terminal where the app runs and press
-Enter; the answer appears and is spoken the same way.
+Enter; it goes the same way (using the frame on screen when you press Enter).
+
+Pipecat prints where the time went after each answer (speech-to-text, Qwen, voice), and the total
+is saved as `after_speech_s`: seconds from the end of your question to the first sound.
 
 **Credits.** Only the model's answer to your question is ever spoken, never the automatic
 descriptions, and the settings below keep the cost down:
@@ -176,19 +198,12 @@ descriptions, and the settings below keep the cost down:
 | `MAX_SPEECH_CHARS` | 300 | An answer is cut at a sentence end before it is spoken |
 | `DAILY_CHAR_LIMIT` | 4000 | After this many spoken characters in a day, answers are shown but not spoken (0 = no limit) |
 | `TTS_MODEL` (`.env`) | `eleven_flash_v2_5` | The cheaper, faster model. `eleven_multilingual_v2` costs twice the credits, and the same voice can sound different |
-| `SPEAK` / key **M** | on | Turn spoken answers off, keeping the text |
+| `SPEAK` | on | Turn spoken answers off, keeping the text |
 
 The speech-to-text of a question costs far less than speaking the answer (about $0.20 per hour of
 audio, so a 6-second question is a fraction of a cent). Spoken characters used about 0.5 credit
 each in our measurements on the Creator plan (131,000 credits per month). The count of
 characters spoken today is kept in `results_stream/voice_usage.json`.
-
-**Free speech-to-text.** Set `STT_PROVIDER = 'whisper'` to transcribe on your own computer with
-faster-whisper instead (`pip install faster-whisper`). It costs nothing, but the model files must
-be on the computer: a name such as `'small'` is downloaded once from huggingface.co, which some
-company networks block (it was blocked when this was tested). In that case download the model on
-another computer and set `WHISPER_MODEL` to the folder. ElevenLabs Scribe was used for all the
-testing; Whisper's accuracy for Malay and for equipment names has not been measured here.
 
 **Equipment names.** Speech recognition can mishear short technical words (for example "ONU" came
 back as "ONYOO"). `STT_KEYTERMS` lists words to favour; it ships with ONT, ONU, OLT, CPE, LOS, PON
@@ -196,8 +211,8 @@ and SSID. Add more as needed.
 
 ### JSON output
 
-The `.jsonl` files hold one JSON object per line, one per analysis. In stream mode, each
-voice question adds one line with `"type": "voice"`:
+The `.jsonl` files hold one JSON object per line, one per analysis. In both modes, each
+voice question adds one line with `"type": "voice"` (batch: in the log of the video it was about):
 
 | Field | Batch | Stream | Meaning |
 |---|---|---|---|
@@ -206,10 +221,12 @@ voice question adds one line with `"type": "voice"`:
 | `elapsed_s` | | yes | Seconds since the stream started |
 | `model`, `objects`, `description`, `latency_s` | yes | yes | The answer and how long it took |
 | `error` | yes | yes | Instead of an answer, if that piece failed (voice: what went wrong) |
-| `type`, `question`, `answer` | | voice | The spoken exchange |
-| `stt_s`, `llm_s` | | voice | Seconds to transcribe the question and for the model to answer |
-| `to_first_audio_s` | | voice | Seconds from the end of the question until speech began |
-| `spoken_chars` | | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
+| `type`, `question`, `answer` | voice | voice | The spoken exchange |
+| `frame_at_s` | voice | voice | Which frame Qwen got: video time (batch) or seconds since the start (stream) |
+| `after_speech_s` | voice | voice | Seconds from the end of the question until speech began |
+| `breakdown` | voice | voice | Pipecat's split of that time (speech-to-text, Qwen, voice) |
+| `spoken_chars` | voice | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
+| `kb_sources`, `kb_images` | voice | voice | Which knowledge notes and reference photos were sent (names only) |
 
 ## Configuration
 
@@ -284,8 +301,10 @@ that listed those features.
 | Keys do not respond | Click the video window first, then press the key |
 | `Voice is off: No ElevenLabs key` | Add `ELEVENLABS_API_KEY` to `.env` |
 | `missing the permission speech_to_text` (or `text_to_speech`) | Edit the key on elevenlabs.io and allow that permission |
-| `Could not open the microphone` | Windows Settings > Privacy > Microphone: allow desktop apps |
-| `Didn't catch that` | Speak closer to the microphone, or press V again and repeat the question |
+| `Could not open the microphone` / no reaction when you talk | Windows Settings > Privacy > Microphone: allow desktop apps; check the mic is not muted (**M**) |
+| `Voice is off: Pipecat is not installed` / `needs PyAudio` | `pip install -r requirements.txt` (Python 3.10 or newer) |
+| Half a question is sent | Raise `LISTEN_SILENCE` (e.g. 1.0) |
+| It answers its own voice or background talk | Use headphones; press **M** while others talk; raise `LISTEN_MIN_SPEECH_MS` |
 | `Daily speech limit reached` | Answers are still shown; raise `DAILY_CHAR_LIMIT` or wait until tomorrow |
 | `credits are used up` | The ElevenLabs plan has run out; answers are still shown as text |
 | Malay words transcribed wrongly | Set `LANGUAGE = 'ms'` (or `'en'`) instead of `'auto'`, and add the words to `STT_KEYTERMS` |

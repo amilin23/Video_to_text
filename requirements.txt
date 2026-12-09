@@ -2,8 +2,9 @@ opencv-python>=4.8
 numpy>=1.24
 requests>=2.31
 python-dotenv>=1.0
-sounddevice>=0.4   # microphone and speaker, for voice questions
-# Optional, free local speech-to-text (STT_PROVIDER = 'whisper'); the model files must be on the computer:
-# faster-whisper>=1.0
+# Voice questions (talk.py): Pipecat with ElevenLabs, the OpenAI-compatible client (for Qwen) and
+# Silero voice detection, plus PyAudio for the microphone and speakers. Needs Python 3.10 or newer.
+pipecat-ai[elevenlabs,openai,silero]>=1.18,<2
+pyaudio>=0.2.14
 # Optional, only for --yolo (note: ultralytics is AGPL-3.0 licensed):
 # ultralytics>=8.0

@@ -38,18 +38,19 @@ BUILD (once, and after every change)                 python build_kb.py
   knowledge/cpe_kb.db   (SQLite table kb: category, label, keywords, answer, image_b64, image_desc)
   + other files: faq.csv, *.md, *.txt (read as text notes)
 
-ASK (every voice or typed question)                  live_camera.py, V key
-  1. Voice → text (ElevenLabs)                       voice.py
+ASK (every voice or typed question, no key: just talk) live_camera.py → talk.py (Pipecat)
+  1. Voice → text while you talk (ElevenLabs realtime); the frame on screen when you START is kept
   2. Search: score every row/note on shared words    knowledge.py  select()
        keywords ×2, answer, category, image_desc,
        + what the camera currently shows (half weight)
   3. Pick:  notes  = best matches (KNOWLEDGE_TOP_K), or everything if the knowledge base is small
             photos = best match whose keywords/answer share a word with the question,
                      + the opposite good/bad example of the same category (KNOWLEDGE_MAX_IMAGES)
-  4. Send to Qwen: notes (system message) → reference photos R1, R2 → live frame → question
-                                                     qwen_client.py  answer()
+  4. Send to Qwen: notes (system message) → reference photos R1, R2 → live frame(s) → question
+                                                     talk.py  prepare_messages()
   5. Qwen compares the live frame with R1/R2 and answers from the notes
-  6. Text → voice (ElevenLabs); the .jsonl log lists kb_sources and kb_images (file#row, no content)
+  6. Text → voice (ElevenLabs, streamed from the first sentence); the .jsonl log lists kb_sources
+     and kb_images (file#row, no content) and frame_at_s (which frame was used)
 ```
 
 | File | How it is read |

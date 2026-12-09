@@ -13,7 +13,6 @@ BATCH_FOLDER = os.path.join(HERE, "results")
 STREAM_FOLDER = os.path.join(HERE, "results_stream")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 MODES = ("batch", "stream")
-STT_PROVIDERS = ("elevenlabs", "whisper")
 LANGUAGES = ("auto", "en", "ms")
 
 DEFAULTS = {
@@ -31,19 +30,19 @@ DEFAULTS = {
     "yolo": None,
     "display": True,
     "max_runtime": 0,
-    # voice conversation (stream mode)
+    # voice questions, both modes (talk.py): just talk, no key
     "voice": True,
     "speak": True,
     "language": "auto",
-    "stt_provider": "elevenlabs",
-    "stt_model": "scribe_v2",
-    "whisper_model": "small",
     "stt_keyterms": ["ONT", "ONU", "OLT", "CPE", "LOS", "PON", "SSID"],
+    "listen_silence": 0.6,
+    "listen_min_speech_ms": 300,
+    "pause_on_question": True,
     "daily_char_limit": 4000,
     "max_speech_chars": 300,
-    "max_record_seconds": 15,
     "history_turns": 4,
     "chat_frames": 2,
+    "chat_max_side": 448,
     "chat_max_tokens": 250,
     "chat_prompt": None,
     # knowledge base for spoken questions (knowledge.py)
@@ -135,8 +134,8 @@ def parse_args() -> SimpleNamespace:
 
     if args.language not in LANGUAGES:
         sys.exit(f"LANGUAGE in settings.py must be one of {', '.join(map(repr, LANGUAGES))}, not {args.language!r}.")
-    if args.stt_provider not in STT_PROVIDERS:
-        sys.exit(f"STT_PROVIDER in settings.py must be 'elevenlabs' or 'whisper', not {args.stt_provider!r}.")
+    if not 0.1 <= float(args.listen_silence) <= 5:
+        sys.exit(f"LISTEN_SILENCE in settings.py must be between 0.1 and 5 seconds, not {args.listen_silence!r}.")
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None
     args.voice_id = os.environ.get("VOICE_ID") or None              # None = built-in default voice
     args.tts_model = os.environ.get("TTS_MODEL") or DEFAULT_TTS_MODEL

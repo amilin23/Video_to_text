@@ -84,34 +84,40 @@ INTERVAL = 3
 FRAME_GAP = 0.5
 
 
-# ------------------------------- voice (stream mode) ---------------------------------
-# Press V in the video window, ask a question, press V again: the model answers from what the
-# camera sees and speaks the answer. Needs ELEVENLABS_API_KEY in .env and a microphone.
-# Only the answer is spoken (never the automatic descriptions). Text-to-speech is the only part
+# ------------------------------- voice (both modes) ---------------------------------
+# No key to press: just talk. When you start talking, the frame on screen is kept and Qwen answers
+# about THAT frame (batch: the playing video also pauses on it until the answer has been spoken).
+# Your words are transcribed while you talk (ElevenLabs realtime), the question is sent when you
+# pause, and the voice starts on Qwen's first sentence. Built on Pipecat (pip install -r requirements.txt).
+# Needs ELEVENLABS_API_KEY in .env, a microphone and HEADPHONES (so it does not hear itself).
+# Batch mode: you ask while the analysed video plays, so DISPLAY must be True.
+# Only answers are spoken (never the automatic descriptions). Text-to-speech is the only part
 # that uses up ElevenLabs credits in any quantity, so the settings below limit it.
 
 # False = no voice at all
 VOICE = True
 
-# False = answers are shown on screen but not spoken (also toggled with M while running)
+# False = answers are shown on screen but not spoken
 SPEAK = True
 
 # Language you speak and the answer comes back in: 'auto', 'en' (English) or 'ms' (Malay).
 # 'auto' detects it each time, which also copes with mixed Malay and English.
 LANGUAGE = 'auto'
 
-# Words that are often misheard. They bias the transcription towards these spellings
-# (ElevenLabs charges a small extra for this). Add your own equipment names.
+# Words that are often misheard. They bias the transcription towards these spellings.
+# Add your own equipment names (at most 20 characters each).
 STT_KEYTERMS = ['ONT', 'ONU', 'OLT', 'CPE', 'LOS', 'PON', 'SSID']
 
-# Speech-to-text: 'elevenlabs' (best accuracy, about $0.20 per hour of speech) or 'whisper'
-# (free, runs on this computer: pip install faster-whisper, and the model must be on the computer)
-STT_PROVIDER = 'elevenlabs'
-STT_MODEL = 'scribe_v2'
+# Seconds of silence that end a question. Lower = faster answers, but a pause in the middle of a
+# sentence may send half a question. 0.4 to 1.0 works for most people.
+LISTEN_SILENCE = 0.6
 
-# Whisper only: 'tiny', 'base', 'small' (downloaded once from huggingface.co) or the path
-# of a folder that already holds a faster-whisper model
-WHISPER_MODEL = 'small'
+# Sounds shorter than this many milliseconds (a cough, a click) are not taken as speech.
+LISTEN_MIN_SPEECH_MS = 300
+
+# Batch: pause the playing video on the moment you start asking, go on after the answer.
+# False = the video keeps playing (Qwen still gets the frame from when you started asking).
+PAUSE_ON_QUESTION = True
 
 # The voice (VOICE_ID) and speech model (TTS_MODEL) are set in .env.
 
@@ -121,14 +127,16 @@ WHISPER_MODEL = 'small'
 MAX_SPEECH_CHARS = 300
 DAILY_CHAR_LIMIT = 4000
 
-# Stop listening after this many seconds
-MAX_RECORD_SECONDS = 15
-
 # Earlier questions and answers the model remembers during the conversation
 HISTORY_TURNS = 4
 
-# Camera frames sent with each question (the newest one, plus older ones to show movement)
+# Camera frames sent with each question: 1 = the frame from when you started talking,
+# 2 = also the frame from when you stopped (webcam only: the camera may have moved meanwhile)
 CHAT_FRAMES = 2
+
+# Size of the frame(s) sent with a question, in pixels (longest side). Smaller = Qwen starts
+# answering sooner; larger = reads smaller details. Automatic descriptions still use MAX_SIDE.
+CHAT_MAX_SIDE = 448
 
 # Longest spoken answer the model may write, in tokens (short answers are cheaper to speak)
 CHAT_MAX_TOKENS = 250

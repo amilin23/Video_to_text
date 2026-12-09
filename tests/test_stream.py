@@ -1,16 +1,16 @@
 """Stream mode with a fake webcam and a fake model: no camera, window or network."""
 
 import json
-import threading
 import time
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 
 import live_camera
 from qwen_client import Analysis
-from voice import VoiceChat
+from talk import CameraState
 
 RealCapture = cv2.VideoCapture
 
@@ -62,55 +62,52 @@ def test_stream_records_video_and_json(tmp_path, monkeypatch):
     assert 2.5 < seconds < 3.5        # plays back at real speed despite the slow camera
 
 
-class FakeRecorder:
-    seconds = 99.0                   # the on-screen loop stops listening as soon as it looks
+class FakeTalk:
+    """Stands in for the Pipecat conversation (talk.Talk): no microphone, network or Pipecat."""
 
-    def start(self): pass
-    def stop(self): return b"wav"
+    def __init__(self):
+        self.camera = CameraState()
+        self.closed = False
+        self.seen = []
+
+    def overlay(self):
+        if self.camera.latest is not None:
+            self.seen.append(self.camera.latest)
+        return ["You: what is this?"], "mic on: just talk", (0, 255, 0)
+
+    def toggle_mic(self):
+        self.camera.mic_muted = not self.camera.mic_muted
+
+    def close(self):
+        self.closed = True
 
 
-class FakeSTT:
-    def transcribe(self, wav, language=None, keyterms=()):
-        return "What is on the desk?"
-
-
-class FakeSpeaker:
-    def stop(self): pass
-
-    def play(self, chunks, on_first_audio=None):
-        list(chunks)
-
-
-def test_stream_with_voice_logs_the_question_with_the_camera_frames(tmp_path, monkeypatch):
+def test_stream_gives_the_conversation_clean_frames_and_the_latest_description(tmp_path, monkeypatch):
     monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
     monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
     monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
-    contexts = []
-
-    def ask(question, history, context):
-        contexts.append(context)
-        return "A cup.", 0.1
-
-    def fake_make_voice(args, client, on_turn):
-        chat = VoiceChat(FakeSTT(), lambda text: iter([b"\x00\x00"]), ask, recorder=FakeRecorder(),
-                         speaker=FakeSpeaker(), on_turn=on_turn)
-        threading.Timer(0.5, chat.toggle).start()           # like pressing V once
-        return chat
-
-    monkeypatch.setattr(live_camera, "make_voice", fake_make_voice)
+    talk = FakeTalk()
+    started = []
+    monkeypatch.setattr(live_camera, "start_talk", lambda args, log, t0: started.append(log) or talk)
     args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
-                           no_display=True, max_runtime=3, voice=True, chat_frames=2)
+                           no_display=True, max_runtime=2, voice=True, chat_frames=2)
     live_camera.run_stream(args)
 
-    assert len(contexts) == 1
-    frames = contexts[0]["frames"]
-    assert 1 <= len(frames) <= 2 and frames[-1].shape == (120, 160, 3)
-    assert contexts[0]["scene"] in (None, "A cup.")
-    log = next((tmp_path / "results_stream").glob("webcam0_*.jsonl"))
-    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    turn = next(e for e in entries if e.get("type") == "voice")
-    assert turn["question"] == "What is on the desk?" and turn["answer"] == "A cup." and "elapsed_s" in turn
-    assert any(e.get("objects") == ["cup"] for e in entries)    # the automatic descriptions kept running
+    assert started and started[0].endswith(".jsonl")     # questions go to the run's own log
+    assert talk.seen and all((f == 200).all() for f in talk.seen)   # never the frame with the overlay
+    assert talk.camera.latest_t is not None and talk.camera.latest_t > 0
+    assert talk.camera.scene == "A cup."                 # the automatic description, for Qwen and the KB
+    assert talk.closed
+
+
+def test_stream_without_voice_never_starts_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
+    monkeypatch.setattr(live_camera, "start_talk", lambda *a: pytest.fail("voice started"))
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
+                           no_display=True, max_runtime=0.5, voice=False, chat_frames=2)
+    live_camera.run_stream(args)
 
 
 def test_overlay_draws_the_conversation_and_voice_status():
