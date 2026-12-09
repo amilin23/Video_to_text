@@ -560,7 +560,11 @@ def run_stream(args) -> None:
                 status, color = args.model, (255, 255, 255)
             status = f"REC {fmt_time(now - started)}  " + status + ("  PAUSED for your question" if frozen else "")
             chat_lines, voice_status, voice_color = talk.overlay() if talk else (None, None, (255, 255, 255))
-            draw_overlay(display, current, status, color, chat_lines or None, voice_status, voice_color)
+            shown_analysis = current
+            if current is None and not auto and not worker.busy:
+                shown_analysis = Analysis([], "Automatic descriptions are off (INTERVAL = 0, or A pressed). "
+                                          "Press space to describe now. Questions work anyway.", 0.0, "")
+            draw_overlay(display, shown_analysis, status, color, chat_lines or None, voice_status, voice_color)
 
             # Record what is on screen
             if writer is None:
