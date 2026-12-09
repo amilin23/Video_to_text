@@ -81,6 +81,40 @@ def test_the_pause_ends_by_itself_when_nothing_is_answered(monkeypatch):
     assert not camera.check_freeze()
 
 
+def test_noise_without_words_does_not_keep_the_video_paused_or_the_frame(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(talk.time, "monotonic", lambda: clock[0])
+    camera = talk.CameraState(pause_on_question=True)
+    camera.set_latest(frame_of(10), 1.0)
+    camera.user_started()                           # a cough: voice detection fires
+    camera.speech_stopped()
+    clock[0] += 1.0
+    assert camera.check_freeze()                    # still waiting a moment for words
+    clock[0] += talk.NO_WORDS_S
+    assert not camera.check_freeze()                # no words: play on...
+    camera.set_latest(frame_of(99), 9.0)
+    camera.user_started()                           # ...and the real question keeps ITS frame
+    frames, t = camera.take_question_frames(1)
+    assert t == 9.0 and frames[0].mean() == 99
+
+
+def test_words_keep_the_video_paused_until_the_answer(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(talk.time, "monotonic", lambda: clock[0])
+    camera = talk.CameraState(pause_on_question=True)
+    camera.set_latest(frame_of(10), 1.0)
+    camera.user_started()
+    camera.words_heard()
+    camera.speech_stopped()
+    clock[0] += 5
+    assert camera.check_freeze()                    # Qwen is still thinking
+    camera.bot_started()
+    clock[0] += 60
+    assert camera.check_freeze()                    # paused for as long as it speaks
+    camera.bot_stopped()
+    assert not camera.check_freeze()
+
+
 def test_a_typed_question_uses_the_frame_on_screen():
     camera = talk.CameraState()
     camera.set_latest(frame_of(42), 2.0)
@@ -206,7 +240,7 @@ def test_overlay_states():
     session.toggle_mic()
     assert session.overlay()[1:] == ("mic MUTED (m)", (0, 0, 255))
     camera.listening = False
-    assert "video plays" in session.overlay()[1]
+    assert session.overlay()[1] == "voice off"
 
 
 # ---------------------------------------------------------------- with Pipecat
@@ -306,8 +340,10 @@ def test_the_observer_follows_the_conversation_and_logs_the_turn(pc, tmp_path):
     def push(frame, first=True):
         asyncio.run(observer.on_push_frame(SimpleNamespace(frame=frame, first_push=first)))
 
-    push(pc.UserStartedSpeakingFrame())
+    push(pc.VADUserStartedSpeakingFrame())
     assert camera.frozen and camera.question_frame is not None
+    push(pc.InterimTranscriptionFrame(text="Is the", user_id="", timestamp=""))
+    push(pc.VADUserStoppedSpeakingFrame())
     push(pc.TranscriptionFrame(text="Is the ONU on?", user_id="", timestamp=""))
     push(pc.TranscriptionFrame(text="ignored second pass", user_id="", timestamp=""), first=False)
     log.question_sent(Selection(refs=["faq.md#2"]), camera.take_question_frames(1)[1])
@@ -323,6 +359,39 @@ def test_the_observer_follows_the_conversation_and_logs_the_turn(pc, tmp_path):
     assert entry["answer"] == "Yes, its light is green." and entry["after_speech_s"] == 1.23
     assert entry["frame_at_s"] == 12.0 and entry["kb_sources"] == ["faq.md#2"] and entry["kb_images"] == []
     assert list(camera.lines) == ["You: Is the ONU on?", "Bot: Yes, its light is green."]
+
+
+def test_only_sound_while_talking_is_sent_to_elevenlabs(pc, monkeypatch):
+    from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
+
+    sent, passed = [], []
+
+    async def parent_audio(self, frame, direction):
+        sent.append(frame.audio[:1])
+
+    async def parent_frame(self, frame, direction):
+        passed.append(type(frame).__name__)
+
+    monkeypatch.setattr(ElevenLabsRealtimeSTTService, "process_audio_frame", parent_audio)
+    monkeypatch.setattr(ElevenLabsRealtimeSTTService, "process_frame", parent_frame)
+    stt = talk._speech_only_stt_class()(api_key="x", preroll_s=0.3)
+
+    def chunk(n):                                   # 0.1 s of 16 kHz mono, tagged with n
+        return pc.InputAudioRawFrame(audio=bytes([n]) * 3200, sample_rate=16000, num_channels=1)
+
+    async def scenario():
+        for n in range(10):                          # 1 s of silence/room sound: kept, not sent
+            await stt.process_audio_frame(chunk(n), None)
+        assert sent == []
+        await stt.process_frame(pc.VADUserStartedSpeakingFrame(), None)
+        await stt.process_audio_frame(chunk(50), None)       # talking: sent live
+        await stt.process_frame(pc.VADUserStoppedSpeakingFrame(), None)
+        await stt.process_audio_frame(chunk(60), None)       # after: not sent
+
+    asyncio.run(scenario())
+    assert sent == [bytes([7]), bytes([8]), bytes([9]), bytes([50])]   # the 0.3 s just before, then live
+    assert stt.sent_s == pytest.approx(0.4)
+    assert "VADUserStoppedSpeakingFrame" in passed    # the parent still asks for the transcript
 
 
 class FakeTransport:

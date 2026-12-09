@@ -17,6 +17,7 @@ LANGUAGES = ("auto", "en", "ms")
 
 DEFAULTS = {
     "camera": 0,
+    "stream_video": None,
     "video": None,
     "frames": 4,
     "frame_gap": 0.5,
@@ -30,7 +31,7 @@ DEFAULTS = {
     "yolo": None,
     "display": True,
     "max_runtime": 0,
-    # voice questions, both modes (talk.py): just talk, no key
+    # voice questions, stream mode (talk.py): just talk, no key
     "voice": True,
     "speak": True,
     "language": "auto",
@@ -82,6 +83,14 @@ def output_paths(folder: str, name: str) -> tuple[str, str]:
     os.makedirs(folder, exist_ok=True)
     base = os.path.join(folder, f"{name}_{datetime.now():%Y%m%d-%H%M%S}")
     return base + ".mp4", base + ".jsonl"
+
+
+def find_video(name: str) -> str:
+    """A video file by full path or by name in videos/ (exits with a message if missing)."""
+    path = name if os.path.isfile(name) else os.path.join(VIDEO_FOLDER, name)
+    if not os.path.isfile(path):
+        sys.exit(f"{name!r} not found (looked in {VIDEO_FOLDER}).")
+    return path
 
 
 def batch_inputs(video: str | None) -> list[str]:

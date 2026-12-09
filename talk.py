@@ -1,15 +1,17 @@
 """Hands-free voice questions, built on Pipecat: just talk, no V key.
 
-    microphone ─► ElevenLabs realtime speech-to-text ─► Qwen ─► ElevenLabs voice ─► speakers
-                  (Silero voice detection hears when you start and when you finish)
+    microphone ─► Silero (this computer: is someone talking?) ─► ElevenLabs realtime speech-to-text
+               ─► Qwen ─► ElevenLabs voice ─► headphones
 
+Only the sound while someone talks is sent to ElevenLabs (with the second just before it).
 Every step streams into the next: the words are transcribed while you talk, Qwen's answer is
 streamed, and the voice starts on the first sentence while Qwen is still writing the rest.
 
-The right frame: the moment you START talking, the frame on screen is kept. A playing video
-(batch mode) also pauses on it until the answer has been spoken. Qwen gets that frame (plus, on the
-webcam, the frame from when you stopped talking), the latest automatic description, and the
-knowledge-base notes and reference photos that match the question.
+The right frame: the moment you START talking, the frame on screen is kept. A video file
+(STREAM_VIDEO) also pauses on it until the answer has been spoken; if no words were heard (noise),
+it plays on after NO_WORDS_S. Qwen gets that frame (plus, on the webcam, the frame from when you
+stopped talking), the latest automatic description, and the knowledge-base notes and reference
+photos that match the question.
 
 live_camera.py uses it through start_talk(): it runs in its own thread, and the camera/video
 window gives it frames with talk.camera.set_latest(frame, t). Pipecat is only imported when the
@@ -33,7 +35,11 @@ from qwen_client import (CHAT_SYSTEM_PROMPT, KNOWLEDGE_INTRO, LANGUAGE_HINTS, RE
                          encode_frame)
 from voice import DEFAULT_VOICE_ID
 
-FREEZE_TIMEOUT_S = 15          # go on if no answer has started this long after you began talking
+FREEZE_TIMEOUT_S = 30          # go on if no answer has started this long after you began talking
+ANSWER_WAIT_S = 15             # after your words were heard: how long to wait for the answer to start
+NO_WORDS_S = 2.0               # you stopped and no words came within this: it was noise, play on
+PREROLL_S = 1.0                # sound kept from just before talking was detected, so no word is cut
+MAX_SEND_S = 60                # never send sound for longer than this in one go (if a stop is missed)
 SENTENCE_ENDS = ".!?"
 STATUS_COLORS = {"off": (255, 255, 255), "muted": (0, 0, 255), "starting": (0, 255, 255),
                  "listening": (0, 255, 0), "speaking": (0, 255, 0), "error": (0, 0, 255)}
@@ -55,6 +61,8 @@ class CameraState:
         self.question_frame: np.ndarray | None = None
         self.question_t: float | None = None
         self._question_source: np.ndarray | None = None
+        self._words = False                        # words heard since you started talking
+        self._stopped_at: float | None = None      # when the voice detection heard you stop
         self.pause_on_question = pause_on_question
         self.frozen = False
         self._freeze_deadline = 0.0
@@ -74,13 +82,30 @@ class CameraState:
     def user_started(self) -> None:
         """You started talking: keep the frame on screen now (and pause a video on it)."""
         with self.lock:
-            if self.latest is not None and self.question_frame is None:
-                self.question_frame = self.latest.copy()
-                self.question_t = self.latest_t
-                self._question_source = self.latest
-            if self.pause_on_question:
+            if self.question_frame is None:        # a new question (not a pause inside one)
+                self._words = False
+                if self.latest is not None:
+                    self.question_frame = self.latest.copy()
+                    self.question_t = self.latest_t
+                    self._question_source = self.latest
+            self._stopped_at = None
+            if self.pause_on_question and not self.frozen:
                 self.frozen = True
                 self._freeze_deadline = time.monotonic() + FREEZE_TIMEOUT_S
+
+    def words_heard(self) -> None:
+        """Speech-to-text returned words: it is a real question, so wait for its answer."""
+        with self.lock:
+            self._words = True
+            if self.frozen and self._freeze_deadline != float("inf"):
+                self._freeze_deadline = max(self._freeze_deadline, time.monotonic() + ANSWER_WAIT_S)
+
+    def speech_stopped(self) -> None:
+        """The voice detection heard you stop. With no words so far, give it NO_WORDS_S more."""
+        with self.lock:
+            self._stopped_at = time.monotonic()
+            if self.frozen and not self._words and self._freeze_deadline != float("inf"):
+                self._freeze_deadline = self._stopped_at + NO_WORDS_S
 
     def take_question_frames(self, count: int = 2) -> tuple[list[np.ndarray], float | None]:
         """The frame from when you started asking, plus (count >= 2) the newest one if the picture
@@ -95,7 +120,7 @@ class CameraState:
                     and self.latest is not self._question_source):
                 frames.append(self.latest.copy())
             self.question_frame = self._question_source = None
-            self.question_t = None
+            self.question_t = self._stopped_at = None
             return frames, t
 
     def bot_started(self) -> None:
@@ -109,10 +134,17 @@ class CameraState:
             self.frozen = False
 
     def check_freeze(self) -> bool:
-        """Called every frame: True while the video should stay paused on the question."""
+        """Called every frame: True while the video should stay paused on the question.
+        Also forgets the kept frame when what was heard was only noise (no words)."""
         with self.lock:
-            if self.frozen and time.monotonic() > self._freeze_deadline:
-                self.frozen = False                # it was only noise, or nothing came back
+            now = time.monotonic()
+            if (self._stopped_at is not None and not self._words and now - self._stopped_at > NO_WORDS_S
+                    and self.question_frame is not None):
+                self.question_frame = self._question_source = None      # the next question keeps its own
+                self.question_t = self._stopped_at = None
+                self.frozen = False
+            if self.frozen and now > self._freeze_deadline:
+                self.frozen = False                # nothing came back in time
             return self.frozen
 
     @property
@@ -302,7 +334,7 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
 
     values = service_settings(args)
     transport = transport or local_audio_transport()
-    stt = ElevenLabsRealtimeSTTService(
+    stt = _speech_only_stt_class()(
         api_key=args.elevenlabs_key, commit_strategy=CommitStrategy.MANUAL,     # Silero decides the end
         settings=ElevenLabsRealtimeSTTService.Settings(**{k: v for k, v in values["stt"].items() if v is not None}))
     llm = make_llm(args, values["llm"])
@@ -330,6 +362,61 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
 
     return PipelineWorker(pipeline, params=PipelineParams(enable_metrics=True),
                           observers=[ConversationObserver(camera, log), latency], idle_timeout_secs=None)
+
+
+def audio_seconds(frame) -> float:
+    return len(frame.audio) / max(1, frame.sample_rate * frame.num_channels * 2)      # 16-bit samples
+
+
+@functools.cache
+def _speech_only_stt_class():
+    from pipecat.frames.frames import VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+    from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
+
+    class SpeechOnlySTT(ElevenLabsRealtimeSTTService):
+        """ElevenLabs realtime speech-to-text that only gets sound while someone is talking.
+
+        Silero (on this computer) decides when talking starts and stops. Until then the sound only
+        goes into a 1-second buffer here, so silence, room noise, a muted mic and the time between
+        questions are never sent (and never billed). When talking starts, the buffer is sent first
+        (so the first word is not cut), then the sound live, until talking stops. Pipecat keeps the
+        connection open in between with a tiny bit of silence every few seconds.
+        """
+
+        def __init__(self, preroll_s: float = PREROLL_S, **kwargs) -> None:
+            super().__init__(**kwargs)
+            self._preroll: deque = deque()
+            self._preroll_len = 0.0
+            self._max_preroll = preroll_s
+            self._open_since: float | None = None
+            self.sent_s = 0.0                      # seconds of sound sent to ElevenLabs
+
+        async def _send(self, frame, direction) -> None:
+            self.sent_s += audio_seconds(frame)
+            await super().process_audio_frame(frame, direction)
+
+        async def process_audio_frame(self, frame, direction) -> None:
+            if self._open_since is not None and time.monotonic() - self._open_since > MAX_SEND_S:
+                self._open_since = None            # a missed "stopped talking": close it anyway
+            if self._open_since is not None:
+                await self._send(frame, direction)
+                return
+            self._preroll.append((frame, direction))
+            self._preroll_len += audio_seconds(frame)
+            while self._preroll and self._preroll_len - audio_seconds(self._preroll[0][0]) >= self._max_preroll:
+                self._preroll_len -= audio_seconds(self._preroll.popleft()[0])
+
+        async def process_frame(self, frame, direction) -> None:
+            if isinstance(frame, VADUserStartedSpeakingFrame) and self._open_since is None:
+                self._open_since = time.monotonic()
+                buffered, self._preroll, self._preroll_len = list(self._preroll), deque(), 0.0
+                for old, old_direction in buffered:
+                    await self._send(old, old_direction)
+            await super().process_frame(frame, direction)
+            if isinstance(frame, VADUserStoppedSpeakingFrame):
+                self._open_since = None            # (the parent has just asked for the transcript)
+
+    return SpeechOnlySTT
 
 
 @functools.cache
@@ -413,8 +500,9 @@ def _processor_classes():
 @functools.cache
 def _observer_class():
     from pipecat.frames.frames import (BotStartedSpeakingFrame, BotStoppedSpeakingFrame, ErrorFrame,
-                                       LLMFullResponseStartFrame, LLMTextFrame, StartFrame, TranscriptionFrame,
-                                       UserStartedSpeakingFrame)
+                                       InterimTranscriptionFrame, LLMFullResponseStartFrame, LLMTextFrame,
+                                       StartFrame, TranscriptionFrame, UserStartedSpeakingFrame,
+                                       VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)
     from pipecat.observers.base_observer import BaseObserver
 
     class ConversationObserver(BaseObserver):
@@ -430,9 +518,14 @@ def _observer_class():
             frame = data.frame
             if isinstance(frame, StartFrame):
                 self.camera.connected = True
-            elif isinstance(frame, UserStartedSpeakingFrame):
+            elif isinstance(frame, (VADUserStartedSpeakingFrame, UserStartedSpeakingFrame)):
                 self.camera.user_started()
+            elif isinstance(frame, VADUserStoppedSpeakingFrame):
+                self.camera.speech_stopped()
+            elif isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
+                self.camera.words_heard()
             elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
+                self.camera.words_heard()
                 self.log.heard(frame.text.strip())
             elif isinstance(frame, LLMFullResponseStartFrame):
                 self.log.answer_started()
@@ -579,7 +672,7 @@ class Talk:
         if c.error:
             state, text = "error", f"Voice error: {c.error[:60]}"
         elif not c.listening:
-            state, text = "off", "voice: talk when the video plays"
+            state, text = "off", "voice off"
         elif c.mic_muted:
             state, text = "muted", "mic MUTED (m)"
         elif c.bot_speaking:
@@ -609,7 +702,8 @@ class Talk:
         return True
 
     def busy(self) -> bool:
-        return self.camera.frozen or self.camera.bot_speaking
+        """A question is being answered (or its answer spoken)."""
+        return self.camera.frozen or self.camera.bot_speaking or bool(self.log.question)
 
     def close(self, wait_s: float = 10) -> None:
         if self._loop:

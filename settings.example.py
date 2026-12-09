@@ -21,6 +21,11 @@
 # Stream mode: which webcam. 0 = default webcam, 1 = second camera
 CAMERA = 0
 
+# Stream mode with a video file instead of the webcam: it plays at normal speed like a live
+# camera, with descriptions and voice questions, e.g. 'sample_cpe1.mp4' (in videos/ or a full path).
+# None = use the webcam.
+STREAM_VIDEO = None
+
 # Batch mode: None = every video in the videos/ folder,
 # or one file name in videos/, e.g. 'sample_office.mp4' (or a full path)
 VIDEO = None
@@ -84,13 +89,14 @@ INTERVAL = 3
 FRAME_GAP = 0.5
 
 
-# ------------------------------- voice (both modes) ---------------------------------
+# ------------------------------- voice (stream mode) --------------------------------
 # No key to press: just talk. When you start talking, the frame on screen is kept and Qwen answers
-# about THAT frame (batch: the playing video also pauses on it until the answer has been spoken).
-# Your words are transcribed while you talk (ElevenLabs realtime), the question is sent when you
-# pause, and the voice starts on Qwen's first sentence. Built on Pipecat (pip install -r requirements.txt).
+# about THAT frame (a STREAM_VIDEO file also pauses on it until the answer has been spoken).
+# This computer (Silero) hears when someone talks, and only then is the sound sent to ElevenLabs,
+# which transcribes it while you talk; the question is sent when you pause, and the voice starts on
+# Qwen's first sentence. Built on Pipecat (pip install -r requirements.txt).
 # Needs ELEVENLABS_API_KEY in .env, a microphone and HEADPHONES (so it does not hear itself).
-# Batch mode: you ask while the analysed video plays, so DISPLAY must be True.
+# Batch mode has no voice: use MODE=stream with STREAM_VIDEO to talk about a video file.
 # Only answers are spoken (never the automatic descriptions). Text-to-speech is the only part
 # that uses up ElevenLabs credits in any quantity, so the settings below limit it.
 
@@ -115,8 +121,9 @@ LISTEN_SILENCE = 0.6
 # Sounds shorter than this many milliseconds (a cough, a click) are not taken as speech.
 LISTEN_MIN_SPEECH_MS = 300
 
-# Batch: pause the playing video on the moment you start asking, go on after the answer.
+# STREAM_VIDEO: pause the video on the moment you start asking, go on after the answer.
 # False = the video keeps playing (Qwen still gets the frame from when you started asking).
+# If what you said was only noise (no words), the video goes on after about a second.
 PAUSE_ON_QUESTION = True
 
 # The voice (VOICE_ID) and speech model (TTS_MODEL) are set in .env.

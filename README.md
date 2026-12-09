@@ -129,38 +129,43 @@ python live_camera.py
 
 | | `MODE=batch` | `MODE=stream` |
 |---|---|---|
-| Input | Every video in `videos/` (`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v`) | Your webcam |
-| What happens | Each video is split into pieces of `INTERVAL` seconds; every piece is analysed, then the answer is drawn on the piece it describes. With `DISPLAY = True` a window shows each piece as it is analysed, then plays the result at normal speed while it is saved (**q** / **Esc** stops watching, the video is still saved). | Live window with the model's latest answer, refreshed every few seconds |
+| Input | Every video in `videos/` (`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v`) | Your webcam, or one video file (`STREAM_VIDEO`) played like a live camera |
+| What happens | Offline: each video is split into pieces of `INTERVAL` seconds; every piece is analysed, then the answer is drawn on the piece it describes. With `DISPLAY = True` a window shows each piece as it is analysed, then plays the result at normal speed while it is saved (**q** / **Esc** stops watching, the video is still saved). | Live window with the model's latest answer, refreshed every few seconds. **Voice questions: just talk** |
+| Voice questions | No | Yes |
 | Output folder | `results/` | `results_stream/` |
-| Video output | `<video>_<date-time>.mp4` | `webcam0_<date-time>.mp4` |
-| JSON output | `<video>_<date-time>.jsonl` | `webcam0_<date-time>.jsonl` |
+| Video output | `<video>_<date-time>.mp4` | `webcam0_<date-time>.mp4` (or `<video>_...`) |
+| JSON output | `<video>_<date-time>.jsonl` | `webcam0_<date-time>.jsonl` (or `<video>_...`) |
 | To stop | Finishes by itself, or Ctrl+C (finished pieces are kept) | **Q** / **Esc** in the window |
 
 To process only one video in batch mode, set `VIDEO = 'sample_office.mp4'` in `settings.py`.
 To use a second webcam in stream mode, set `CAMERA = 1`.
+To talk about a video file, use `MODE=stream` and set `STREAM_VIDEO = 'sample_cpe1.mp4'`: it starts
+playing at normal speed straight away, is described in the background like the webcam, and you can
+ask questions at any time.
 
 Each run creates new files, so earlier results are never overwritten. The saved videos have no sound.
 
-**Keys in the window** (click the window first):
+**Keys in the stream window** (click the window first):
 
 | Key | Action |
 |---|---|
-| **Space** | Analyse now (stream) |
-| **A** | Turn automatic analysis on or off (stream) |
-| **M** | Mute or unmute your microphone (both modes) |
-| **Q** / **Esc** | Stream: stop and save the recording. Batch: stop watching (the video is still saved) |
+| **Space** | Analyse now |
+| **A** | Turn automatic analysis on or off |
+| **M** | Mute or unmute your microphone |
+| **Q** / **Esc** | Stop and save the recording (batch window: stop watching, the video is still saved) |
 
 There is no key for talking: just talk (see below).
 
 ## Talking to the model
 
-Both modes. **No key to press: just talk.** The window shows what you asked and the answer, and the
+Stream mode (webcam or `STREAM_VIDEO`). **No key to press: just talk.** The window shows what you asked and the answer, and the
 answer is spoken. The model remembers the last few questions (so "which one is the biggest?" works)
 and answers in the language you used: English, Malay or a mix.
 
 ```
-you talk ──► ElevenLabs realtime speech-to-text ──► Qwen (question + frame + knowledge) ──► ElevenLabs voice ──► headphones
-             (Silero voice detection: when you start and when you stop)        every step streams into the next
+you talk ──► Silero (on this computer: is someone talking?) ──► ElevenLabs realtime speech-to-text
+         ──► Qwen (question + frame + knowledge) ──► ElevenLabs voice ──► headphones
+                                                     every step streams into the next
 ```
 
 It is built on [Pipecat](https://github.com/pipecat-ai/pipecat), a framework for fast voice
@@ -168,18 +173,24 @@ conversations (installed by `requirements.txt`). Your words are transcribed whil
 talking, the question is sent as soon as you pause for `LISTEN_SILENCE` seconds, Qwen's answer is
 streamed, and the voice starts on the first sentence while Qwen is still writing the rest.
 
+**Only talking is sent to ElevenLabs.** Silero, a small free model running on your computer,
+listens all the time and decides when someone is talking. Only then is the sound sent to ElevenLabs
+(together with the second just before, so the first word is not cut). Silence, room noise, a muted
+mic and the time between questions are never sent, so they cost no credits. Everything you say is
+sent and transcribed: every question counts.
+
 **The right frame.** The moment you *start* talking, the frame on screen is kept, and that is the
 frame Qwen answers about (not whatever is on screen by the time the answer comes back):
 
-- **Batch:** ask while the analysed video plays (after the analysis, `DISPLAY = True`). The video
-  pauses on the frame where you started talking (`PAUSE_ON_QUESTION`), stays paused while the answer
-  is spoken, then plays on. The pause is not written to the saved video.
-- **Stream (webcam):** Qwen gets the frame from when you started talking and, with `CHAT_FRAMES = 2`,
+- **Video file (`STREAM_VIDEO`):** the video pauses on the frame where you started talking
+  (`PAUSE_ON_QUESTION`), stays paused while the answer is spoken, then plays on. If what was heard
+  was only noise (no words came back within 2 seconds), it plays on straight away.
+- **Webcam:** Qwen gets the frame from when you started talking and, with `CHAT_FRAMES = 2`,
   also the frame from when you stopped (in case you moved the camera onto the thing meanwhile).
 
 Qwen also gets the latest automatic description, and the knowledge-base notes and reference photos
 that match the question (see `knowledge/README.md`). Each question is logged with `frame_at_s`: the
-video time (batch) or seconds since the start (stream) of the frame that was used.
+video time (video file) or seconds since the start (webcam) of the frame that was used.
 
 Use **headphones**: the microphone is ignored while the bot speaks, but with speakers it can still
 pick up the end of its own answer. If someone else is talking nearby, press **M** to mute the mic.
@@ -211,8 +222,8 @@ and SSID. Add more as needed.
 
 ### JSON output
 
-The `.jsonl` files hold one JSON object per line, one per analysis. In both modes, each
-voice question adds one line with `"type": "voice"` (batch: in the log of the video it was about):
+The `.jsonl` files hold one JSON object per line, one per analysis. In stream mode, each
+voice question adds one line with `"type": "voice"`:
 
 | Field | Batch | Stream | Meaning |
 |---|---|---|---|
@@ -221,12 +232,12 @@ voice question adds one line with `"type": "voice"` (batch: in the log of the vi
 | `elapsed_s` | | yes | Seconds since the stream started |
 | `model`, `objects`, `description`, `latency_s` | yes | yes | The answer and how long it took |
 | `error` | yes | yes | Instead of an answer, if that piece failed (voice: what went wrong) |
-| `type`, `question`, `answer` | voice | voice | The spoken exchange |
-| `frame_at_s` | voice | voice | Which frame Qwen got: video time (batch) or seconds since the start (stream) |
-| `after_speech_s` | voice | voice | Seconds from the end of the question until speech began |
-| `breakdown` | voice | voice | Pipecat's split of that time (speech-to-text, Qwen, voice) |
-| `spoken_chars` | voice | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
-| `kb_sources`, `kb_images` | voice | voice | Which knowledge notes and reference photos were sent (names only) |
+| `type`, `question`, `answer` | | voice | The spoken exchange |
+| `frame_at_s` | | voice | Which frame Qwen got: video time (video file) or seconds since the start (webcam) |
+| `after_speech_s` | | voice | Seconds from the end of the question until speech began |
+| `breakdown` | | voice | Pipecat's split of that time (speech-to-text, Qwen, voice) |
+| `spoken_chars` | | voice | Characters sent to text-to-speech (0 if muted or over the daily limit) |
+| `kb_sources`, `kb_images` | | voice | Which knowledge notes and reference photos were sent (names only) |
 
 ## Configuration
 

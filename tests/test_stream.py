@@ -65,10 +65,14 @@ def test_stream_records_video_and_json(tmp_path, monkeypatch):
 class FakeTalk:
     """Stands in for the Pipecat conversation (talk.Talk): no microphone, network or Pipecat."""
 
-    def __init__(self):
-        self.camera = CameraState()
+    def __init__(self, pause_on_question=False):
+        self.camera = CameraState(pause_on_question)
+        self.log = SimpleNamespace(question="")
         self.closed = False
         self.seen = []
+
+    def busy(self):
+        return self.camera.frozen or self.camera.bot_speaking
 
     def overlay(self):
         if self.camera.latest is not None:
@@ -88,7 +92,7 @@ def test_stream_gives_the_conversation_clean_frames_and_the_latest_description(t
     monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
     talk = FakeTalk()
     started = []
-    monkeypatch.setattr(live_camera, "start_talk", lambda args, log, t0: started.append(log) or talk)
+    monkeypatch.setattr(live_camera, "start_talk", lambda args, log, t0, **kw: started.append(log) or talk)
     args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
                            no_display=True, max_runtime=2, voice=True, chat_frames=2)
     live_camera.run_stream(args)
@@ -108,6 +112,52 @@ def test_stream_without_voice_never_starts_it(tmp_path, monkeypatch):
     args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
                            no_display=True, max_runtime=0.5, voice=False, chat_frames=2)
     live_camera.run_stream(args)
+
+
+def make_video(path, seconds=3, fps=10):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (64, 48))
+    for i in range(seconds * fps):
+        writer.write(np.full((48, 64, 3), i * 3, np.uint8))     # each frame a bit brighter
+    writer.release()
+
+
+def test_a_video_file_plays_like_a_camera_and_pauses_on_the_question(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    clip = tmp_path / "clip.mp4"
+    make_video(clip, seconds=3)
+    talk = FakeTalk(pause_on_question=True)
+    options = {}
+
+    def fake_start(args, log, t0, **kw):
+        options.update(kw)
+        return talk
+
+    monkeypatch.setattr(live_camera, "start_talk", fake_start)
+    asked = {}
+
+    def overlay():
+        t = talk.camera.latest_t
+        if t is not None and t >= 1.0 and "frame" not in asked:     # you start talking at 1.0 s
+            talk.camera.user_started()
+            asked["frame"] = talk.camera.question_frame.copy()
+            asked["at"] = time.monotonic()
+        if talk.camera.frozen and time.monotonic() - asked["at"] > 0.5:
+            asked.setdefault("held", talk.camera.latest_t)
+            talk.camera.bot_stopped()                                # the answer has been spoken
+        return None, "mic on: just talk", (0, 255, 0)
+
+    talk.overlay = overlay
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0, no_display=True,
+                           max_runtime=0, voice=True, chat_frames=2, stream_video=str(clip), pause_on_question=True)
+    started = time.monotonic()
+    live_camera.run_stream(args)
+    took = time.monotonic() - started
+
+    assert options == {"pause_on_question": True}
+    assert asked["held"] == pytest.approx(1.0)       # the video stayed on the question's frame
+    assert 3.3 < took < 5                              # real speed (3 s) plus the 0.5 s pause
+    assert next((tmp_path / "results_stream").glob("clip_*.mp4"))   # named after the video
 
 
 def test_overlay_draws_the_conversation_and_voice_status():

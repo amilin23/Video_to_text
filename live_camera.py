@@ -7,18 +7,20 @@ KEYS in .env: 'private' = own provider (QWEN_* in .env), 'public' = TM APIGate (
 
 MODE=batch   every video in videos/ (or VIDEO in settings.py) is analysed along its own
              timeline; saves results/<video>_<time>.mp4 (annotated) and .jsonl
-MODE=stream  webcam (CAMERA in settings.py) with a live window; saves
-             results_stream/webcam_<time>.mp4 (recording with overlay) and .jsonl.
+MODE=stream  webcam (CAMERA in settings.py), or a video file (STREAM_VIDEO) played at normal
+             speed like a live camera, with a live window; saves
+             results_stream/<webcam0 or video>_<time>.mp4 (recording with overlay) and .jsonl.
 
-Voice questions (both modes, talk.py): no key to press, just talk. Qwen answers about the frame
-that was on screen when you started talking; in batch mode the playing video pauses on it until
-the answer has been spoken. Needs ELEVENLABS_API_KEY in .env, a microphone and headphones.
+Voice questions (stream mode, talk.py): no key to press, just talk. Qwen answers about the frame
+that was on screen when you started talking; a video file pauses on it until the answer has been
+spoken. Needs ELEVENLABS_API_KEY in .env, a microphone and headphones. Batch mode has no voice.
 
-Keys in the window:
-    space  analyse now (stream)
-    a      toggle automatic analysis (stream)
+Keys in the stream window:
+    space  analyse now
+    a      toggle automatic analysis
     m      mute / unmute your microphone
-    q/Esc  quit (batch: stop watching; the video is still saved)
+    q/Esc  quit
+(batch window: q/Esc stops watching; the video is still saved)
 """
 
 from __future__ import annotations
@@ -36,9 +38,9 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, output_paths, parse_args
+from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, find_video, output_paths, parse_args
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
-from talk import Talk, start_talk, start_text_input
+from talk import start_talk, start_text_input
 
 WINDOW = "Qwen live camera"
 
@@ -336,55 +338,19 @@ def analyse_segments(path: str, fps: float, client: QwenClient, args, log_out: s
         cap.release()
 
 
-def render_segments(path: str, fps: float, video_out: str, results: list, args,
-                    talk: Talk | None = None) -> None:
+def render_segments(path: str, fps: float, video_out: str, results: list, args) -> None:
     """Pass 2: write the video again with each answer drawn on the segment it describes.
-
     With DISPLAY = True it also plays in a window at normal speed (q / Esc stops watching; the
-    video is still saved). With voice (talk), just talk while it plays: the video pauses on the
-    frame where you started talking until the answer has been spoken, and Qwen gets that frame.
-    The pause is not written to the saved video.
-    """
+    video is still saved)."""
     segment = segment_seconds(args)
     name = os.path.splitext(os.path.basename(path))[0]
     cap = cv2.VideoCapture(path)
     writer = None
     index = 0
     show = not getattr(args, "no_display", True)
-    talking = talk is not None and show
-    if talking:
-        talk.camera.pause_on_question = getattr(args, "pause_on_question", True)
-        talk.camera.listening = True
     delay_ms = max(1, round(1000 / fps))       # one frame's time, so it plays at normal speed
-    shown = raw = None                         # last frame shown, and the same without the overlay
-    status, color, analysis = "", (0, 255, 0), None
-
-    def draw(frame: np.ndarray, status: str) -> None:
-        lines, voice_status, voice_color = talk.overlay() if talking else (None, None, (255, 255, 255))
-        draw_overlay(frame, analysis, status, color, lines, voice_status, voice_color)
-
-    def show_frame(frame: np.ndarray, wait_ms: int) -> None:
-        nonlocal show, talking
-        cv2.imshow(WINDOW, frame)
-        key = cv2.waitKey(max(1, wait_ms)) & 0xFF
-        char = chr(key).lower() if 0 < key < 128 else ""
-        if char == "q" or key == 27:           # q / Esc: stop watching, keep saving
-            show = False
-            if talking:
-                talk.camera.listening, talk.camera.frozen = False, False
-                talking = False
-            cv2.destroyWindow(WINDOW)
-        elif char == "m" and talking:
-            talk.toggle_mic()
-
     try:
         while True:
-            if talking and raw is not None and talk.camera.check_freeze():
-                # Paused on your question: show the same frame with the conversation, save nothing.
-                shown = raw.copy()
-                draw(shown, status + "  PAUSED for your question")
-                show_frame(shown, delay_ms)
-                continue
             ok, frame = cap.read()
             t = index / fps
             seg = int((t + 1e-6) / segment)
@@ -397,33 +363,25 @@ def render_segments(path: str, fps: float, video_out: str, results: list, args,
                 analysis = Analysis([], "(no description for this part)", 0.0, "")
             else:
                 status, color = f"{name}  {fmt_time(t)}  {args.model}", (0, 255, 0)
-            if talking:
-                raw = frame.copy()             # Qwen gets the frame without the overlay
-                talk.camera.set_latest(raw, t)
-                talk.camera.scene = analysis.description if not error else None
-            draw(frame, status)
+            draw_overlay(frame, analysis, status, color)
             if writer is None:
                 writer = open_writer(video_out, fps, frame)
             writer.write(frame)
             if show:
-                show_frame(frame, delay_ms)
-        # The video ended while a question was still being answered: let the answer finish.
-        deadline = time.monotonic() + 30
-        while talking and raw is not None and talk.busy() and time.monotonic() < deadline:
-            shown = raw.copy()
-            draw(shown, status + "  (end of video)")
-            show_frame(shown, 50)
+                cv2.imshow(WINDOW, frame)
+                key = cv2.waitKey(delay_ms) & 0xFF
+                if key in (ord("q"), 27):      # q / Esc: stop watching, keep saving
+                    show = False
+                    cv2.destroyWindow(WINDOW)
     finally:
         cap.release()
-        if talking:
-            talk.camera.listening = False
         if writer is not None:
             writer.release()
         if show:
             cv2.destroyAllWindows()
 
 
-def run_batch_video(path: str, client: QwenClient, args, talk: Talk | None = None) -> None:
+def run_batch_video(path: str, client: QwenClient, args) -> None:
     """Analyse one video file and save the annotated video + JSONL."""
     name = os.path.splitext(os.path.basename(path))[0]
     cap = cv2.VideoCapture(path)
@@ -435,8 +393,6 @@ def run_batch_video(path: str, client: QwenClient, args, talk: Talk | None = Non
         return
     fps = fps if 0 < fps <= 240 else 25.0
     video_out, log_out = output_paths(BATCH_FOLDER, name)
-    if talk is not None:
-        talk.log.path = log_out                # questions are logged with the video they are about
     print(f"\n=== {os.path.basename(path)}  ({fmt_time(max(total, 0) / fps)} at {fps:.0f} fps)", flush=True)
 
     results: list = []
@@ -444,7 +400,7 @@ def run_batch_video(path: str, client: QwenClient, args, talk: Talk | None = Non
         analyse_segments(path, fps, client, args, log_out, results)
     finally:                                   # also after Ctrl+C: keep what is done
         if results:
-            render_segments(path, fps, video_out, results, args, talk)
+            render_segments(path, fps, video_out, results, args)
             print(f"Saved {video_out}\n      {log_out}", flush=True)
         else:
             print(f"Nothing analysed in {path}.", file=sys.stderr)
@@ -454,37 +410,40 @@ def run_batch(args) -> None:
     videos = batch_inputs(args.video)
     client = make_client(args)
     print(f"Batch mode: {len(videos)} video(s), model {args.model}. Ctrl+C to stop.", flush=True)
-    talk = None
-    if getattr(args, "voice", False):
-        if args.no_display:
-            print("Voice questions need DISPLAY = True: you ask them while the video plays.", flush=True)
-        else:
-            talk = start_talk(args, None, time.monotonic())
-            if talk is not None:
-                talk.camera.listening = False  # the microphone opens when the video plays
-                print("Ask your questions while the analysed video plays (after the analysis).", flush=True)
     try:
         for path in videos:
-            run_batch_video(path, client, args, talk)
+            run_batch_video(path, client, args)
     except KeyboardInterrupt:
         print("Stopped. The video being processed was saved up to this point.", file=sys.stderr)
-    finally:
-        if talk is not None:
-            talk.close()
 
 
 # =============================== stream mode ==================================
 
-def run_stream(args) -> None:
-    """Webcam with a live window; records the annotated video and the answers."""
+def open_stream_source(args):
+    """The webcam, or the STREAM_VIDEO file played like a live camera.
+    Returns (capture, name for the output files, the file's fps or None for a webcam)."""
+    if getattr(args, "stream_video", None):
+        path = find_video(args.stream_video)
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            sys.exit(f"Could not open {path}.")
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        return cap, os.path.splitext(os.path.basename(path))[0], fps if 1 <= fps <= 240 else 25.0
     cap = cv2.VideoCapture(int(args.camera))
     if not cap.isOpened():
         sys.exit(f"Could not open camera {args.camera}. "
                  "Check it is connected and not used by another app, or set CAMERA = 1.")
+    return cap, f"webcam{args.camera}", None
+
+
+def run_stream(args) -> None:
+    """Webcam (or STREAM_VIDEO played at normal speed) with a live window; records the
+    annotated video and the answers. Voice questions: just talk."""
+    cap, source, play_fps = open_stream_source(args)
     client = make_client(args)
     yolo = load_yolo(args.yolo) if args.yolo else None
     worker = AnalysisWorker(client)
-    video_out, log_out = output_paths(STREAM_FOLDER, f"webcam{args.camera}")
+    video_out, log_out = output_paths(STREAM_FOLDER, source)
 
     # Webcams often deliver fewer frames than they claim. Frames are written by the clock
     # (repeated or skipped as needed) so the recording plays back at real speed.
@@ -505,9 +464,15 @@ def run_stream(args) -> None:
     started = time.monotonic()
 
     # Voice: just talk. Qwen gets the frame from when you started (and the one when you stopped).
-    talk = start_talk(args, log_out, started) if args.voice else None
+    # A video file pauses on that frame until the answer has been spoken (PAUSE_ON_QUESTION).
+    talk = (start_talk(args, log_out, started, pause_on_question=bool(play_fps) and args.pause_on_question)
+            if args.voice else None)
+    frames_read, paused_for = 0, 0.0
+    ended_at = 0.0
+    raw: np.ndarray | None = None              # the last frame read, without the overlay
 
-    print(f"Stream mode: camera {args.camera}, model {args.model}. Recording to {video_out}\n"
+    shown = f"video {source}" if play_fps else f"camera {args.camera}"
+    print(f"Stream mode: {shown}, model {args.model}. Recording to {video_out}\n"
           + ("Press space to analyse, a for auto, " + ("m to mute the mic, " if talk else "") + "q to quit."
              if not args.no_display else "Ctrl+C to stop."),
           flush=True)
@@ -527,16 +492,38 @@ def run_stream(args) -> None:
 
     try:
         while True:
-            ok, frame = cap.read()
-            if not ok:
-                print("Camera stopped sending frames.", file=sys.stderr)
-                break
+            frozen = talk is not None and raw is not None and talk.camera.check_freeze()
+            if frozen:
+                # A video paused on your question: show the same frame until the answer is spoken
+                tick = time.monotonic()
+                time.sleep(1 / play_fps)
+                paused_for += time.monotonic() - tick
+                frame = raw
+            else:
+                ok, frame = cap.read()
+                if not ok:
+                    ended_at = ended_at or time.monotonic()
+                    if talk is not None and raw is not None and talk.busy() and time.monotonic() - ended_at < 30:
+                        frame = raw                    # ended during a question: let the answer finish
+                        time.sleep(0.05)
+                    else:
+                        print("End of the video." if play_fps else "Camera stopped sending frames.",
+                              file=sys.stderr)
+                        break
+                else:
+                    raw = frame
+                    if play_fps:                       # a file plays at its own speed, like a camera
+                        frames_read += 1
+                        delay = started + paused_for + frames_read / play_fps - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
+                    if talk:                           # video time (file) or seconds since start (webcam)
+                        talk.camera.set_latest(frame, (frames_read - 1) / play_fps if play_fps
+                                               else time.monotonic() - started)
             now = time.monotonic()
-            if talk:
-                talk.camera.set_latest(frame, now - started)   # the overlay is drawn on a copy
 
-            # Keep a copy of a frame every FRAME_GAP seconds (not every frame)
-            if now - last_sample >= args.frame_gap:
+            # Keep a copy of a frame every FRAME_GAP seconds (not every frame, and not while paused)
+            if not frozen and now - last_sample >= args.frame_gap:
                 buffer.append((now, frame.copy()))     # copy: OpenCV may reuse the frame's memory
                 last_sample = now
 
@@ -571,7 +558,7 @@ def run_stream(args) -> None:
                 status, color = f"{args.model}  {current.latency_s:.1f}s", (0, 255, 0)
             else:
                 status, color = args.model, (255, 255, 255)
-            status = f"REC {fmt_time(now - started)}  " + status
+            status = f"REC {fmt_time(now - started)}  " + status + ("  PAUSED for your question" if frozen else "")
             chat_lines, voice_status, voice_color = talk.overlay() if talk else (None, None, (255, 255, 255))
             draw_overlay(display, current, status, color, chat_lines or None, voice_status, voice_color)
 
