@@ -35,7 +35,7 @@ def make_args(**over):
                   voice_id=None, tts_model="eleven_flash_v2_5", stt_keyterms=["ONU", "LOS"],
                   listen_silence=0.6, listen_min_speech_ms=300, keys="private", api_key="k",
                   base_url="https://qwen.example/v1", speak=True, max_speech_chars=0, daily_char_limit=0,
-                  elevenlabs_key="el", timeout=30)
+                  elevenlabs_key="el", timeout=30, stt_model="accurate", listen_filter_noise=True)
     values.update(over)
     return SimpleNamespace(**values)
 
@@ -180,12 +180,22 @@ def test_without_a_knowledge_base_only_the_frame_is_added():
 
 def test_service_settings():
     values = talk.service_settings(make_args(language="ms", extra_body={"a": 1}))
-    assert values["stt"] == {"language": "ms", "keyterms": ["ONU", "LOS"]}
+    assert values["stt"] == {"model": "scribe_v2", "language": "ms", "keyterms": ["ONU", "LOS"],
+                             "tag_audio_events": False}                 # accurate is the default
     assert values["vad"] == {"stop_secs": 0.6, "start_secs": 0.3}
     assert values["llm"]["extra"] == {"extra_body": {"a": 1}} and values["llm"]["max_tokens"] == 250
     assert values["tts"] == {"voice": "21m00Tcm4TlvDq8ikWAM", "model": "eleven_flash_v2_5"}  # VOICE_ID empty
     assert talk.service_settings(make_args(voice_id="abc"))["tts"]["voice"] == "abc"
-    assert talk.service_settings(make_args())["stt"]["language"] is None      # auto
+
+
+def test_english_with_malay():
+    accurate = talk.service_settings(make_args(language="en+ms"))["stt"]
+    assert accurate["language"] is None                 # Scribe v2 detects each time (copes with mixing)
+    realtime = talk.service_settings(make_args(language="en+ms", stt_model="realtime",
+                                               listen_filter_noise=True))["stt"]
+    assert realtime["language"] == "en" and realtime["secondary_languages"] == ["ms"]
+    assert realtime["filter_background_audio"] is True
+    assert "Malay" in talk.system_prompt(make_args(language="en+ms"))
 
 
 # ---------------------------------------------------------------- APIGate
@@ -404,9 +414,9 @@ class FakeTransport:
         return FrameProcessor()
 
 
-@pytest.mark.parametrize("keys", ["private", "public"])
-def test_the_pipeline_builds_for_both_kinds_of_keys(pc, keys):
-    args = make_args(keys=keys, token_url="https://gw.tm/token", basic_auth="abc",
+@pytest.mark.parametrize("keys, stt_model", [("private", "accurate"), ("public", "realtime")])
+def test_the_pipeline_builds_for_both_kinds_of_keys(pc, keys, stt_model):
+    args = make_args(keys=keys, stt_model=stt_model, language="en+ms", token_url="https://gw.tm/token", basic_auth="abc",
                      endpoint="https://gw.tm/qwen/v1/chat/completions")
     camera = talk.CameraState()
     worker = talk.build_pipeline(args, camera, talk.TurnLog(None, 0.0, camera), None, Usage(),

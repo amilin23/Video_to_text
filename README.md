@@ -163,15 +163,25 @@ answer is spoken. The model remembers the last few questions (so "which one is t
 and answers in the language you used: English, Malay or a mix.
 
 ```
-you talk ──► Silero (on this computer: is someone talking?) ──► ElevenLabs realtime speech-to-text
+you talk ──► Silero (on this computer: is someone talking?) ──► ElevenLabs speech-to-text
          ──► Qwen (question + frame + knowledge) ──► ElevenLabs voice ──► headphones
                                                      every step streams into the next
 ```
 
 It is built on [Pipecat](https://github.com/pipecat-ai/pipecat), a framework for fast voice
-conversations (installed by `requirements.txt`). Your words are transcribed while you are still
-talking, the question is sent as soon as you pause for `LISTEN_SILENCE` seconds, Qwen's answer is
-streamed, and the voice starts on the first sentence while Qwen is still writing the rest.
+conversations (installed by `requirements.txt`). The question ends when you pause for
+`LISTEN_SILENCE` seconds, Qwen's answer is streamed, and the voice starts on the first sentence
+while Qwen is still writing the rest.
+
+| `STT_MODEL` | How | Use when |
+|---|---|---|
+| `'accurate'` (default) | ElevenLabs Scribe v2, the most accurate. Each question is uploaded when you stop talking | Accuracy matters most (about 0.3 to 0.5 s slower) |
+| `'realtime'` | Scribe v2 realtime: transcribes while you talk, with ElevenLabs' background-noise filter (`LISTEN_FILTER_NOISE`) | Speed matters most; noisy places |
+
+`LANGUAGE = 'en+ms'` (default): English first, Malay understood too. Answers are in English, or in
+Malay when the whole question is Malay. With `'accurate'` the language is detected for each question
+(Scribe v2 takes no second language, and its detection copes with mixing); with `'realtime'`
+English is the main language and Malay the second. Use `'en'` or `'ms'` if you only speak one.
 
 **Only talking is sent to ElevenLabs.** Silero, a small free model running on your computer,
 listens all the time and decides when someone is talking. Only then is the sound sent to ElevenLabs
@@ -315,6 +325,7 @@ that listed those features.
 | `Could not open the microphone` / no reaction when you talk | Windows Settings > Privacy > Microphone: allow desktop apps; check the mic is not muted (**M**) |
 | `Voice is off: Pipecat is not installed` / `needs PyAudio` | `pip install -r requirements.txt` (Python 3.10 or newer) |
 | Half a question is sent | Raise `LISTEN_SILENCE` (e.g. 1.0) |
+| It heard different words | Headset mic close to the mouth; add the words to `STT_KEYTERMS`; `STT_MODEL = 'accurate'`; `LANGUAGE = 'en'` if you only speak English |
 | It answers its own voice or background talk | Use headphones; press **M** while others talk; raise `LISTEN_MIN_SPEECH_MS` |
 | `Daily speech limit reached` | Answers are still shown; raise `DAILY_CHAR_LIMIT` or wait until tomorrow |
 | `credits are used up` | The ElevenLabs plan has run out; answers are still shown as text |

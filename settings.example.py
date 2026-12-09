@@ -106,9 +106,22 @@ VOICE = True
 # False = answers are shown on screen but not spoken
 SPEAK = True
 
-# Language you speak and the answer comes back in: 'auto', 'en' (English) or 'ms' (Malay).
-# 'auto' detects it each time, which also copes with mixed Malay and English.
-LANGUAGE = 'auto'
+# Language you speak and the answer comes back in:
+#   'en+ms' = English first, with Malay words or questions understood too (answers in English,
+#             or in Malay when the whole question is Malay)
+#   'en' (English only), 'ms' (Malay only), 'auto' (detect, answer in the question's language)
+LANGUAGE = 'en+ms'
+
+# Speech-to-text model:
+#   'accurate' = ElevenLabs Scribe v2, the most accurate: each question is uploaded when you stop
+#                talking (about 0.3-0.5 s slower). It detects the language each time, which handles
+#                English mixed with Malay; it has no background-noise filter.
+#   'realtime' = Scribe v2 realtime: transcribes while you talk (a little faster, a little less
+#                accurate). With 'en+ms' it uses English with Malay as the second language.
+STT_MODEL = 'accurate'
+
+# Realtime only: ElevenLabs removes background sound before transcribing.
+LISTEN_FILTER_NOISE = True
 
 # Words that are often misheard. They bias the transcription towards these spellings.
 # Add your own equipment names (at most 20 characters each).

@@ -13,7 +13,8 @@ BATCH_FOLDER = os.path.join(HERE, "results")
 STREAM_FOLDER = os.path.join(HERE, "results_stream")
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 MODES = ("batch", "stream")
-LANGUAGES = ("auto", "en", "ms")
+LANGUAGES = ("auto", "en", "ms", "en+ms")
+STT_MODELS = ("accurate", "realtime")
 
 DEFAULTS = {
     "camera": 0,
@@ -34,7 +35,9 @@ DEFAULTS = {
     # voice questions, stream mode (talk.py): just talk, no key
     "voice": True,
     "speak": True,
-    "language": "auto",
+    "language": "en+ms",
+    "stt_model": "accurate",
+    "listen_filter_noise": True,
     "stt_keyterms": ["ONT", "ONU", "OLT", "CPE", "LOS", "PON", "SSID"],
     "listen_silence": 0.6,
     "listen_min_speech_ms": 300,
@@ -143,6 +146,8 @@ def parse_args() -> SimpleNamespace:
 
     if args.language not in LANGUAGES:
         sys.exit(f"LANGUAGE in settings.py must be one of {', '.join(map(repr, LANGUAGES))}, not {args.language!r}.")
+    if args.stt_model not in STT_MODELS:
+        sys.exit(f"STT_MODEL in settings.py must be 'accurate' or 'realtime', not {args.stt_model!r}.")
     if not 0.1 <= float(args.listen_silence) <= 5:
         sys.exit(f"LISTEN_SILENCE in settings.py must be between 0.1 and 5 seconds, not {args.listen_silence!r}.")
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None

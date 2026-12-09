@@ -146,7 +146,8 @@ def test_shipped_template_loads(project):
 
 def test_voice_defaults(project):
     args = config.parse_args()
-    assert args.voice is True and args.speak is True and args.language == "auto"
+    assert args.voice is True and args.speak is True and args.language == "en+ms"
+    assert args.stt_model == "accurate" and args.listen_filter_noise is True
     assert args.listen_silence == 0.6 and args.pause_on_question is True and args.chat_max_side == 448
     assert args.tts_model == "eleven_flash_v2_5"
     assert args.elevenlabs_key is None and args.voice_id is None
@@ -174,6 +175,7 @@ def test_tts_model_comes_from_env(project, monkeypatch):
 @pytest.mark.parametrize("line, message", [
     ("LANGUAGE = 'fr'", "LANGUAGE"),
     ("LISTEN_SILENCE = 0", "LISTEN_SILENCE"),
+    ("STT_MODEL = 'fast'", "STT_MODEL"),
 ])
 def test_bad_voice_settings_are_explained(project, line, message):
     (project / "settings.py").write_text(line + "\n")
@@ -188,6 +190,6 @@ def test_template_voice_settings_match_the_built_in_defaults(project):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     for name in ("VOICE", "SPEAK", "LANGUAGE", "STT_KEYTERMS", "LISTEN_SILENCE", "LISTEN_MIN_SPEECH_MS",
-                 "PAUSE_ON_QUESTION", "MAX_SPEECH_CHARS", "DAILY_CHAR_LIMIT",
+                 "PAUSE_ON_QUESTION", "STT_MODEL", "LISTEN_FILTER_NOISE", "MAX_SPEECH_CHARS", "DAILY_CHAR_LIMIT",
                  "HISTORY_TURNS", "CHAT_FRAMES", "CHAT_MAX_SIDE", "CHAT_MAX_TOKENS", "CHAT_PROMPT"):
         assert getattr(mod, name) == config.DEFAULTS[name.lower()], name

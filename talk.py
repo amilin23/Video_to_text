@@ -1,11 +1,12 @@
 """Hands-free voice questions, built on Pipecat: just talk, no V key.
 
-    microphone ─► Silero (this computer: is someone talking?) ─► ElevenLabs realtime speech-to-text
+    microphone ─► Silero (this computer: is someone talking?) ─► ElevenLabs speech-to-text
                ─► Qwen ─► ElevenLabs voice ─► headphones
 
-Only the sound while someone talks is sent to ElevenLabs (with the second just before it).
-Every step streams into the next: the words are transcribed while you talk, Qwen's answer is
-streamed, and the voice starts on the first sentence while Qwen is still writing the rest.
+Only the sound while someone talks is sent to ElevenLabs (with a moment just before it).
+STT_MODEL = 'accurate' (Scribe v2) uploads each question when you stop; 'realtime' (Scribe v2
+realtime) transcribes while you talk: a little faster, a little less accurate, with a noise filter.
+Qwen's answer is streamed, and the voice starts on the first sentence while Qwen is still writing.
 
 The right frame: the moment you START talking, the frame on screen is kept. A video file
 (STREAM_VIDEO) also pauses on it until the answer has been spoken; if no words were heard (noise),
@@ -38,6 +39,7 @@ from voice import DEFAULT_VOICE_ID
 FREEZE_TIMEOUT_S = 30          # go on if no answer has started this long after you began talking
 ANSWER_WAIT_S = 15             # after your words were heard: how long to wait for the answer to start
 NO_WORDS_S = 2.0               # you stopped and no words came within this: it was noise, play on
+NO_WORDS_S_ACCURATE = 3.0      # the same for STT_MODEL = 'accurate' (its words only come after you stop)
 PREROLL_S = 1.0                # sound kept from just before talking was detected, so no word is cut
 MAX_SEND_S = 60                # never send sound for longer than this in one go (if a stop is missed)
 SENTENCE_ENDS = ".!?"
@@ -54,8 +56,9 @@ class TalkUnavailable(RuntimeError):
 class CameraState:
     """What the camera/video window and the Pipecat thread share."""
 
-    def __init__(self, pause_on_question: bool = False) -> None:
+    def __init__(self, pause_on_question: bool = False, no_words_s: float = NO_WORDS_S) -> None:
         self.lock = threading.Lock()
+        self.no_words_s = no_words_s
         self.latest: np.ndarray | None = None
         self.latest_t: float | None = None         # video time (batch) or seconds since start (stream)
         self.question_frame: np.ndarray | None = None
@@ -105,7 +108,7 @@ class CameraState:
         with self.lock:
             self._stopped_at = time.monotonic()
             if self.frozen and not self._words and self._freeze_deadline != float("inf"):
-                self._freeze_deadline = self._stopped_at + NO_WORDS_S
+                self._freeze_deadline = self._stopped_at + self.no_words_s
 
     def take_question_frames(self, count: int = 2) -> tuple[list[np.ndarray], float | None]:
         """The frame from when you started asking, plus (count >= 2) the newest one if the picture
@@ -138,7 +141,7 @@ class CameraState:
         Also forgets the kept frame when what was heard was only noise (no words)."""
         with self.lock:
             now = time.monotonic()
-            if (self._stopped_at is not None and not self._words and now - self._stopped_at > NO_WORDS_S
+            if (self._stopped_at is not None and not self._words and now - self._stopped_at > self.no_words_s
                     and self.question_frame is not None):
                 self.question_frame = self._question_source = None      # the next question keeps its own
                 self.question_t = self._stopped_at = None
@@ -236,9 +239,20 @@ def prepare_messages(messages: list, camera: CameraState, kb, args):
 def service_settings(args) -> dict:
     """The plain values each Pipecat service gets (separate, so tests can check them)."""
     min_speech = getattr(args, "listen_min_speech_ms", None)
+    keyterms = [t for t in (args.stt_keyterms or []) if t and len(t) <= 20][:50] or None
+    if getattr(args, "stt_model", "accurate") == "accurate":
+        # Scribe v2 takes one language or detects it. 'en+ms' = detect each time (copes with mixing).
+        # "language" is always passed: None must override Pipecat's default of English.
+        stt = {"model": "scribe_v2", "language": None if args.language in ("auto", "en+ms") else args.language,
+               "keyterms": keyterms, "tag_audio_events": False}          # no "(coughing)" in the text
+    else:
+        # Scribe v2 realtime: 'en+ms' = English first, Malay as the second language; noise filter
+        stt = {"language": {"auto": None, "en+ms": "en"}.get(args.language, args.language),
+               "secondary_languages": ["ms"] if args.language == "en+ms" else None,
+               "keyterms": keyterms,
+               "filter_background_audio": True if getattr(args, "listen_filter_noise", False) else None}
     return {
-        "stt": {"language": None if args.language == "auto" else args.language,
-                "keyterms": [t for t in (args.stt_keyterms or []) if t and len(t) <= 20][:50] or None},
+        "stt": stt,
         "vad": {"stop_secs": float(args.listen_silence),
                 **({"start_secs": min_speech / 1000} if min_speech else {})},
         "llm": {"model": args.model, "temperature": args.temperature, "max_tokens": args.chat_max_tokens,
@@ -334,9 +348,15 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
 
     values = service_settings(args)
     transport = transport or local_audio_transport()
-    stt = _speech_only_stt_class()(
-        api_key=args.elevenlabs_key, commit_strategy=CommitStrategy.MANUAL,     # Silero decides the end
-        settings=ElevenLabsRealtimeSTTService.Settings(**{k: v for k, v in values["stt"].items() if v is not None}))
+    stt_values = {k: v for k, v in values["stt"].items() if v is not None or k == "language"}
+    if getattr(args, "stt_model", "accurate") == "accurate":
+        # Scribe v2: Silero cuts out each stretch of talking and only that is uploaded
+        stt = _accurate_stt_class()(api_key=args.elevenlabs_key,
+                                    settings=_accurate_stt_class().Settings(**stt_values))
+    else:
+        stt = _speech_only_stt_class()(
+            api_key=args.elevenlabs_key, commit_strategy=CommitStrategy.MANUAL,     # Silero decides the end
+            settings=ElevenLabsRealtimeSTTService.Settings(**stt_values))
     llm = make_llm(args, values["llm"])
     tts = ElevenLabsTTSService(api_key=args.elevenlabs_key, settings=ElevenLabsTTSService.Settings(
         **{k: v for k, v in values["tts"].items() if v is not None}))
@@ -366,6 +386,34 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
 
 def audio_seconds(frame) -> float:
     return len(frame.audio) / max(1, frame.sample_rate * frame.num_channels * 2)      # 16-bit samples
+
+
+@functools.cache
+def _accurate_stt_class():
+    import aiohttp
+    from pipecat.services.elevenlabs.stt import ElevenLabsSTTService
+
+    class AccurateSTT(ElevenLabsSTTService):
+        """ElevenLabs' most accurate speech-to-text (Scribe v2). Pipecat keeps the sound from when
+        Silero hears you start (plus a moment before) until you stop, and uploads only that piece,
+        so silence and noise between questions are never sent. Its HTTP session is made inside the
+        pipeline's own event loop."""
+
+        def __init__(self, **kwargs) -> None:
+            super().__init__(aiohttp_session=None, **kwargs)
+
+        async def setup(self, setup) -> None:
+            if self._session is None:
+                self._session = aiohttp.ClientSession()
+            await super().setup(setup)
+
+        async def cleanup(self) -> None:
+            await super().cleanup()
+            if self._session is not None:
+                await self._session.close()
+                self._session = None
+
+    return AccurateSTT
 
 
 @functools.cache
@@ -725,7 +773,8 @@ def start_talk(args, log_path: str | None, started: float, pause_on_question: bo
         return None
     kb = load_knowledge(resolve_knowledge_dir(args.knowledge_dir))
     print(kb.summary() if kb else "Knowledge: none (add .md/.txt/.csv files to the knowledge folder).", flush=True)
-    camera = CameraState(pause_on_question)
+    camera = CameraState(pause_on_question,
+                         NO_WORDS_S_ACCURATE if getattr(args, "stt_model", "accurate") == "accurate" else NO_WORDS_S)
     log = TurnLog(log_path, started, camera, kb_on=kb is not None)
     usage = UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json"))
     try:

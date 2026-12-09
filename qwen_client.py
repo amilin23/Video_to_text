@@ -81,6 +81,7 @@ LANGUAGE_HINTS = {
     "en": "Always answer in English.",
     "ms": "Sentiasa jawab dalam Bahasa Melayu.",
     "auto": "Answer in the same language as the question.",
+    "en+ms": "Answer in English. Only if the whole question is in Malay, answer in Malay.",
 }
 
 
