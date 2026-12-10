@@ -15,6 +15,7 @@ VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 MODES = ("batch", "stream")
 LANGUAGES = ("auto", "en", "ms", "en+ms")
 STT_MODELS = ("realtime", "accurate")
+PHONE_TUNNELS = ("cloudflared", "none")
 
 DEFAULTS = {
     "camera": 0,
@@ -54,6 +55,11 @@ DEFAULTS = {
     "knowledge_max_chars": 12000,
     "knowledge_top_k": 5,
     "knowledge_max_images": 2,
+    # phone as the camera (phone_camera.py, phone.py)
+    "phone_port": 8765,
+    "phone_tunnel": "cloudflared",
+    "phone_fps": 8,
+    "phone_side": 640,
 }
 
 # Settings that live only in .env. Each setting has exactly one home, so a value in settings.py
@@ -148,6 +154,10 @@ def parse_args() -> SimpleNamespace:
         sys.exit(f"LANGUAGE in settings.py must be one of {', '.join(map(repr, LANGUAGES))}, not {args.language!r}.")
     if args.stt_model not in STT_MODELS:
         sys.exit(f"STT_MODEL in settings.py must be 'realtime' or 'accurate', not {args.stt_model!r}.")
+    if args.phone_tunnel not in PHONE_TUNNELS:
+        sys.exit(f"PHONE_TUNNEL in settings.py must be 'cloudflared' or 'none', not {args.phone_tunnel!r}.")
+    if not 1 <= float(args.phone_fps) <= 30:
+        sys.exit(f"PHONE_FPS in settings.py must be between 1 and 30, not {args.phone_fps!r}.")
     if not 0.1 <= float(args.listen_silence) <= 5:
         sys.exit(f"LISTEN_SILENCE in settings.py must be between 0.1 and 5 seconds, not {args.listen_silence!r}.")
     args.elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY") or None

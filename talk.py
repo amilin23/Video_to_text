@@ -32,8 +32,14 @@ from collections import deque
 import numpy as np
 
 from config import STREAM_FOLDER, resolve_knowledge_dir
-from qwen_client import (CHAT_SYSTEM_PROMPT, KNOWLEDGE_INTRO, LANGUAGE_HINTS, REFERENCE_INTRO, ApiGateAuth,
-                         encode_frame)
+from qwen_client import (
+    CHAT_SYSTEM_PROMPT,
+    KNOWLEDGE_INTRO,
+    LANGUAGE_HINTS,
+    REFERENCE_INTRO,
+    ApiGateAuth,
+    encode_frame,
+)
 from voice import DEFAULT_VOICE_ID
 
 FREEZE_TIMEOUT_S = 30          # go on if no answer has started this long after you began talking
@@ -323,7 +329,10 @@ def make_llm(args, settings: dict):
 
 def local_audio_transport():
     try:
-        from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
+        from pipecat.transports.local.audio import (
+            LocalAudioTransport,
+            LocalAudioTransportParams,
+        )
     except Exception as exc:
         raise TalkUnavailable(f"the microphone/speaker needs PyAudio: pip install pyaudio ({exc})") from exc
     return LocalAudioTransport(LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True))
@@ -338,11 +347,18 @@ def build_pipeline(args, camera: CameraState, log, kb, usage, transport=None):
         from pipecat.pipeline.pipeline import Pipeline
         from pipecat.pipeline.worker import PipelineParams, PipelineWorker
         from pipecat.processors.aggregators.llm_context import LLMContext
-        from pipecat.processors.aggregators.llm_response_universal import (LLMContextAggregatorPair,
-                                                                            LLMUserAggregatorParams)
-        from pipecat.services.elevenlabs.stt import CommitStrategy, ElevenLabsRealtimeSTTService
+        from pipecat.processors.aggregators.llm_response_universal import (
+            LLMContextAggregatorPair,
+            LLMUserAggregatorParams,
+        )
+        from pipecat.services.elevenlabs.stt import (
+            CommitStrategy,
+            ElevenLabsRealtimeSTTService,
+        )
         from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-        from pipecat.turns.user_mute.always_user_mute_strategy import AlwaysUserMuteStrategy
+        from pipecat.turns.user_mute.always_user_mute_strategy import (
+            AlwaysUserMuteStrategy,
+        )
     except ImportError as exc:
         raise TalkUnavailable(f"Pipecat is not installed: pip install -r requirements.txt ({exc})") from exc
 
@@ -418,7 +434,10 @@ def _accurate_stt_class():
 
 @functools.cache
 def _speech_only_stt_class():
-    from pipecat.frames.frames import VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+    from pipecat.frames.frames import (
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
     from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
 
     class SpeechOnlySTT(ElevenLabsRealtimeSTTService):
@@ -470,8 +489,13 @@ def _speech_only_stt_class():
 @functools.cache
 def _processor_classes():
     """The FrameProcessor subclasses, made only once Pipecat is importable."""
-    from pipecat.frames.frames import (InputAudioRawFrame, LLMContextFrame, LLMFullResponseEndFrame,
-                                       LLMFullResponseStartFrame, LLMTextFrame)
+    from pipecat.frames.frames import (
+        InputAudioRawFrame,
+        LLMContextFrame,
+        LLMFullResponseEndFrame,
+        LLMFullResponseStartFrame,
+        LLMTextFrame,
+    )
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
     class QuestionFrame(FrameProcessor):
@@ -547,10 +571,19 @@ def _processor_classes():
 
 @functools.cache
 def _observer_class():
-    from pipecat.frames.frames import (BotStartedSpeakingFrame, BotStoppedSpeakingFrame, ErrorFrame,
-                                       InterimTranscriptionFrame, LLMFullResponseStartFrame, LLMTextFrame,
-                                       StartFrame, TranscriptionFrame, UserStartedSpeakingFrame,
-                                       VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)
+    from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        ErrorFrame,
+        InterimTranscriptionFrame,
+        LLMFullResponseStartFrame,
+        LLMTextFrame,
+        StartFrame,
+        TranscriptionFrame,
+        UserStartedSpeakingFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
     from pipecat.observers.base_observer import BaseObserver
 
     class ConversationObserver(BaseObserver):
@@ -762,9 +795,9 @@ class Talk:
         self.thread.join(wait_s)
 
 
-def start_talk(args, log_path: str | None, started: float, pause_on_question: bool = False,
-               build=build_pipeline, start=start_pipeline) -> Talk | None:
-    """Start the hands-free conversation, or print why it cannot run and return None."""
+def talk_parts(args, log_path: str | None, started: float, pause_on_question: bool = False):
+    """What every conversation shares: (camera state, log, knowledge base, speech budget).
+    None (with the reason printed) when voice cannot run."""
     from knowledge import load_knowledge
     from voice import UsageTracker
 
@@ -777,6 +810,16 @@ def start_talk(args, log_path: str | None, started: float, pause_on_question: bo
                          NO_WORDS_S_ACCURATE if getattr(args, "stt_model", "realtime") == "accurate" else NO_WORDS_S)
     log = TurnLog(log_path, started, camera, kb_on=kb is not None)
     usage = UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json"))
+    return camera, log, kb, usage
+
+
+def start_talk(args, log_path: str | None, started: float, pause_on_question: bool = False,
+               build=build_pipeline, start=start_pipeline) -> Talk | None:
+    """Start the hands-free conversation, or print why it cannot run and return None."""
+    parts = talk_parts(args, log_path, started, pause_on_question)
+    if parts is None:
+        return None
+    camera, log, kb, usage = parts
     try:
         worker = build(args, camera, log, kb, usage)
     except TalkUnavailable as exc:

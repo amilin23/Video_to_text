@@ -192,6 +192,25 @@ DISPLAY = True
 MAX_RUNTIME = 0
 
 
+# ------------------------------- phone as the camera ---------------------------------
+# python phone_camera.py: the phone's camera, microphone and speaker instead of the webcam.
+# Everything else (descriptions, voice, knowledge base) works exactly as with the webcam.
+
+# Port of the small web server on this computer (only reachable through the tunnel)
+PHONE_PORT = 8765
+
+# 'cloudflared' = start a free Cloudflare quick tunnel and print an https link (install once:
+# winget install --id Cloudflare.cloudflared). 'none' = start your own https tunnel to
+# http://localhost:PHONE_PORT (e.g. ngrok) and add /?key=... to its address.
+PHONE_TUNNEL = 'cloudflared'
+
+# Frames per second the phone sends, and their size in pixels (longest side). More = smoother,
+# but more data over mobile networks. Qwen gets MAX_SIDE / CHAT_MAX_SIDE anyway.
+PHONE_FPS = 8
+PHONE_SIDE = 640
+
+
 # Output is always saved:
 #   batch  -> results/<video>_<date-time>.mp4 (annotated video) and .jsonl
 #   stream -> results_stream/webcam<N>_<date-time>.mp4 (recording) and .jsonl
+#   phone  -> results_stream/phone_<date-time>.mp4 and .jsonl

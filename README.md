@@ -25,6 +25,8 @@ video ──► a few frames every few seconds ──► APIGate (token) ──�
     and the **name of a vision model**
 - For voice (optional): an **ElevenLabs API key**, a **microphone** and **headphones** (with speakers
   the bot can hear itself)
+- For the phone camera (optional): a phone with Chrome or Safari, and **cloudflared** on the laptop
+  (`winget install --id Cloudflare.cloudflared`), see [Phone as the camera](#phone-as-the-camera)
 
 ## Setup
 
@@ -156,6 +158,43 @@ Each run creates new files, so earlier results are never overwritten. The saved 
 
 There is no key for talking: just talk (see below).
 
+## Phone as the camera
+
+Use a phone instead of the webcam: the phone sends its camera and microphone to the laptop, and
+gets the descriptions, answers and the ElevenLabs voice back. Everything else (model, knowledge
+base, prompts, voice settings, recording) is the same as `MODE=stream`.
+
+1. Once: `pip install -r requirements.txt` and `winget install --id Cloudflare.cloudflared`
+   (open a new terminal afterwards).
+2. Run:
+
+   ```powershell
+   python phone_camera.py
+   ```
+
+3. A window shows a QR code (the link is also printed). Scan it with the phone, or open the
+   `https://...trycloudflare.com/?key=...` link in Chrome (Android) or Safari (iPhone).
+4. Tap **Start** and allow the camera and microphone. Use earphones on the phone if you can.
+
+On the phone:
+
+| Button | Action |
+|---|---|
+| **Describe** | Analyse now (Space) |
+| **Auto** | Automatic analysis on or off (A) |
+| Orange **mic** | Mute or unmute the phone's microphone (M) |
+| **Type** | Type a question instead of saying it |
+| **Flip** | Switch between the back and front camera |
+
+The laptop window shows the same picture and answers, and the keys there still work. **Q** / **Esc**
+in the window stops and saves `results_stream/phone_<date-time>.mp4` and `.jsonl`.
+
+The link contains a new random key on every run: anyone with the link can see the camera session,
+so do not share it. The tunnel ends when the app stops. `STREAM_VIDEO` and `CAMERA` are ignored in
+this mode. Settings: `PHONE_FPS` (frames per second sent, default 8), `PHONE_SIDE` (frame size, default
+640), `PHONE_PORT` (default 8765), `PHONE_TUNNEL = 'none'` to use your own tunnel (for example
+`ngrok http 8765`, then open its https address with `/?key=...` from the printed link).
+
 ## Talking to the model
 
 Stream mode (webcam or `STREAM_VIDEO`). **No key to press: just talk.** The window shows what you asked and the answer, and the
@@ -271,6 +310,7 @@ voice question adds one line with `"type": "voice"`:
 | `STT_KEYTERMS`, `STT_PROVIDER` | Words to favour when transcribing; `'elevenlabs'` or `'whisper'` |
 | `MAX_SPEECH_CHARS`, `DAILY_CHAR_LIMIT` | Credit limits, see above |
 | `CHAT_FRAMES`, `HISTORY_TURNS`, `CHAT_PROMPT` | Frames sent with a question, turns remembered, instructions for answers |
+| `PHONE_FPS`, `PHONE_SIDE`, `PHONE_PORT`, `PHONE_TUNNEL` | Phone camera: frames per second, frame size, local port, `'cloudflared'` or `'none'` |
 
 `settings.py` is local and not tracked by git. New settings appear in `settings.example.py`.
 
@@ -335,6 +375,12 @@ that listed those features.
 | `KEYS in .env must be 'private' or 'public'` | Check the spelling of `KEYS` in `.env` |
 | `These settings live only in .env` | Remove the listed lines from `settings.py` and set them in `.env` |
 | Private: `Server returned 401` | Check `QWEN_API_KEY` in `.env` (no spaces or quotes around it) |
+| Phone: `cloudflared is not installed, so the phone cannot reach this computer yet` | `winget install --id Cloudflare.cloudflared`, open a new terminal, run again |
+| Phone: page says `Wrong or missing key` | Open the newest link from this run (the key changes every run) |
+| Phone: link does not open at first | A new tunnel can take up to a minute; wait and reload |
+| Phone: camera or mic not allowed | Use the https link (not http), allow both in the browser's site settings, tap Start again |
+| Phone: `voice: waiting for the phone` stays | Reload the page on the phone; check the phone has signal or Wi-Fi |
+| Phone: picture is slow or jerky | Lower `PHONE_FPS` (e.g. 4) or `PHONE_SIDE` (e.g. 480); move closer to the Wi-Fi |
 | Private: `Server returned 404` | Check `QWEN_BASE_URL` ends in `/v1` (without `/chat/completions`) and `QWEN_MODEL` is correct |
 
 ## Privacy

@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<title>i-bot camera</title>
+<style>
+  :root {
+    --navy: #1e3a6e; --ink: #14213d; --orange: #c2410c; --orange-light: #f4a261;
+    --paper: #fbfbf8; --mist: #dfe6f3; --soft: rgba(20, 33, 61, .92); --line: rgba(223, 230, 243, .18);
+    --good: #3fb27f; --bad: #e5484d;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--paper);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; overflow: hidden; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+
+  #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+
+  .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 12px) 16px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: linear-gradient(rgba(20, 33, 61, .75), rgba(20, 33, 61, 0)); }
+  .brand { font-weight: 800; letter-spacing: .5px; font-size: 18px; }
+  .brand span { color: var(--orange-light); }
+  .conn { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mist);
+    background: rgba(20, 33, 61, .6); padding: 4px 10px; border-radius: 99px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #8a94a6; }
+  .conn.live .dot { background: var(--good); }
+  .conn.lost .dot { background: var(--bad); }
+
+  .voice { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 58px);
+    padding: 8px 16px; border-radius: 99px; font-weight: 600; font-size: 15px; white-space: nowrap;
+    background: var(--paper); color: var(--ink); box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
+    display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); overflow: hidden; text-overflow: ellipsis; }
+  .voice .ring { width: 10px; height: 10px; border-radius: 50%; background: var(--navy); flex: none; }
+  .voice.hearing, .voice.speaking { background: var(--orange); color: var(--paper); }
+  .voice.hearing .ring, .voice.speaking .ring { background: var(--paper); animation: pulse 1s ease-in-out infinite; }
+  .voice.thinking { background: var(--navy); color: var(--paper); }
+  .voice.thinking .ring { background: var(--orange-light); animation: pulse .8s ease-in-out infinite; }
+  .voice.muted, .voice.off { background: #3a4356; color: var(--mist); }
+  .voice.muted .ring, .voice.off .ring { background: #8a94a6; }
+  .voice.error { background: var(--bad); color: #fff; }
+  .voice.error .ring { background: #fff; }
+  @keyframes pulse { 50% { opacity: .35; transform: scale(.7); } }
+
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--soft);
+    border-radius: 20px 20px 0 0; padding: 10px 16px calc(env(safe-area-inset-bottom) + 14px);
+    display: flex; flex-direction: column; gap: 12px; max-height: 58vh;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .grip { align-self: center; width: 44px; height: 5px; border-radius: 3px; background: var(--line); padding: 0; }
+  .sheet.small .scroll { display: none; }
+  .scroll { overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .label { font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;
+    color: var(--orange-light); display: flex; align-items: center; gap: 8px; }
+  .label .meta { color: #8a94a6; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  .spin { width: 12px; height: 12px; border: 2px solid var(--orange-light); border-right-color: transparent;
+    border-radius: 50%; animation: turn .8s linear infinite; display: none; }
+  .busy .spin { display: inline-block; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  #desc { margin: 4px 0 0; color: var(--paper); }
+  #desc.dim { color: #8a94a6; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { font-size: 13px; padding: 2px 10px; border-radius: 99px; background: rgba(223, 230, 243, .12); color: var(--mist); }
+  .err { color: #ffb4b4; font-size: 14px; margin-top: 6px; }
+
+  .chat { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .chat:empty { display: none; }
+  .msg { margin: 0; }
+  .msg b { display: block; font-size: 12px; letter-spacing: 1px; text-transform: uppercase; }
+  .msg.you b { color: var(--mist); }
+  .msg.bot b { color: var(--orange-light); }
+
+  .controls { display: grid; grid-template-columns: 1fr 1fr auto 1fr 1fr; gap: 10px; align-items: center; }
+  .ctl { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; color: var(--mist);
+    background: none; padding: 4px 0; }
+  .ctl svg { width: 26px; height: 26px; }
+  .ctl.on { color: var(--orange-light); }
+  .mic { width: 68px; height: 68px; border-radius: 50%; background: var(--orange); display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(194, 65, 12, .45); }
+  .mic svg { width: 30px; height: 30px; color: #fff; }
+  .mic.muted { background: #3a4356; box-shadow: none; }
+  .mic .slash { display: none; }
+  .mic.muted .slash { display: block; }
+
+  form.ask { display: flex; gap: 8px; }
+  form.ask input { flex: 1; min-width: 0; font: inherit; color: var(--ink); background: var(--paper);
+    border: 0; border-radius: 12px; padding: 10px 12px; }
+  form.ask button { background: var(--navy); border-radius: 12px; padding: 0 16px; font-weight: 600; }
+
+  .start { position: fixed; inset: 0; background: var(--ink); display: flex; flex-direction: column;
+    justify-content: center; padding: 32px 24px calc(env(safe-area-inset-bottom) + 32px); gap: 20px; z-index: 5; }
+  .start h1 { margin: 0; font-size: 34px; line-height: 1.1; }
+  .start h1 span { color: var(--orange-light); }
+  .start p { margin: 0; color: var(--mist); }
+  .start ol { margin: 0; padding-left: 20px; color: var(--mist); display: flex; flex-direction: column; gap: 6px; }
+  .go { background: var(--orange); color: #fff; font-weight: 700; font-size: 18px; border-radius: 14px; padding: 16px; }
+  .go:disabled { opacity: .6; }
+  #startError { color: #ffb4b4; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+
+<div class="top">
+  <div class="brand">i-<span>bot</span> camera</div>
+  <div class="conn" id="conn"><span class="dot"></span><span id="connText">Not connected</span></div>
+</div>
+<div class="voice connecting" id="voice"><span class="ring"></span><span id="voiceText">Connecting...</span></div>
+
+<div class="sheet" id="sheet">
+  <button class="grip" id="grip" aria-label="Show or hide the text"></button>
+  <div class="scroll">
+    <div id="descBox">
+      <div class="label">Camera sees <span class="spin"></span><span class="meta" id="descMeta"></span></div>
+      <p id="desc" class="dim">Waiting for the first description...</p>
+      <div class="chips" id="chips"></div>
+      <div class="err hidden" id="descErr"></div>
+    </div>
+    <div class="chat" id="chat"></div>
+  </div>
+  <div class="controls">
+    <button class="ctl" id="describe" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      Describe
+    </button>
+    <button class="ctl on" id="auto" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>
+      <span id="autoText">Auto on</span>
+    </button>
+    <button class="mic" id="mic" type="button" aria-label="Mute or unmute the microphone">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+    </button>
+    <button class="ctl" id="type" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
+      Type
+    </button>
+    <button class="ctl" id="flip" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><path d="M9 13a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2"/><path d="M14 9v2h-2M10 17v-2h2"/></svg>
+      Flip
+    </button>
+  </div>
+  <form class="ask hidden" id="ask">
+    <input id="question" type="text" placeholder="Type a question..." autocomplete="off" enterkeyhint="send">
+    <button type="submit">Ask</button>
+  </form>
+</div>
+
+<div class="start" id="start">
+  <h1>i-<span>bot</span><br>phone camera</h1>
+  <p>Point the camera at the router and just talk. i-bot describes what it sees and answers out loud on this phone.</p>
+  <ol>
+    <li>Tap Start and allow the camera and microphone.</li>
+    <li>Use earphones if you can, so i-bot does not hear itself.</li>
+    <li>Keep this page open: the screen stays on while it runs.</li>
+  </ol>
+  <button class="go" id="go" type="button">Start</button>
+  <p id="startError"></p>
+</div>
+
+<script>
+"use strict";
+const KEY = new URLSearchParams(location.search).get("key") || "";
+const BASE = (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
+const $ = (id) => document.getElementById(id);
+let cfg = { fps: 8, side: 640, audio_in_rate: 16000, audio_out_rate: 24000 };
+let ctl = null, audioWs = null, ctx = null, videoStream = null, micStream = null;
+let facing = "environment", playEnd = 0, frameTimer = null, wakeLock = null;
+let voiceOff = false, stopped = false, sending = false;
+
+const MIC_WORKLET = `
+class Mic16k extends AudioWorkletProcessor {
+  constructor() { super(); this.step = sampleRate / 16000; this.pos = 0; this.sum = 0; this.count = 0;
+    this.out = new Int16Array(320); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.sum += ch[i]; this.count++; this.pos += 1;
+      if (this.pos >= this.step) {
+        this.pos -= this.step;
+        const v = Math.max(-1, Math.min(1, this.sum / this.count));
+        this.sum = 0; this.count = 0;
+        this.out[this.n++] = v * 32767;
+        if (this.n === this.out.length) {
+          this.port.postMessage(this.out.buffer, [this.out.buffer]);
+          this.out = new Int16Array(320); this.n = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("mic-16k", Mic16k);`;
+
+function showStartError(text) { $("startError").textContent = text; $("go").disabled = false; }
+
+async function start() {
+  $("go").disabled = true;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showStartError("The camera only works on the https link printed on the computer. Open that link.");
+    return;
+  }
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await ctx.resume();
+    const both = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    videoStream = new MediaStream(both.getVideoTracks());
+    micStream = new MediaStream(both.getAudioTracks());
+    $("video").srcObject = videoStream;
+    await $("video").play().catch(() => {});
+    await startMic();
+  } catch (err) {
+    showStartError("Could not start the camera or microphone: " + (err && err.message ? err.message : err) +
+      ". Allow both in the browser's site settings and tap Start again.");
+    return;
+  }
+  $("start").classList.add("hidden");
+  connectControl();
+  connectAudio();
+  keepAwake();
+}
+
+async function startMic() {
+  const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: "application/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  const source = ctx.createMediaStreamSource(micStream);
+  const node = new AudioWorkletNode(ctx, "mic-16k");
+  const sink = ctx.createGain();
+  sink.gain.value = 0;
+  source.connect(node); node.connect(sink); sink.connect(ctx.destination);
+  node.port.onmessage = (e) => {
+    if (!audioWs || audioWs.readyState !== 1) return;
+    // While an answer plays (and a moment after), send silence: i-bot must not hear itself
+    const playing = ctx.currentTime < playEnd + 0.35;
+    audioWs.send(playing ? new ArrayBuffer(e.data.byteLength) : e.data);
+  };
+}
+
+async function flipCamera() {
+  facing = facing === "environment" ? "user" : "environment";
+  try {
+    const fresh = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    if (videoStream) videoStream.getTracks().forEach((t) => t.stop());
+    videoStream = fresh;
+    $("video").srcObject = fresh;
+    $("video").style.transform = facing === "user" ? "scaleX(-1)" : "";
+  } catch (err) { facing = facing === "environment" ? "user" : "environment"; }
+}
+
+function setConn(state, text) {
+  $("conn").className = "conn " + state;
+  $("connText").textContent = text;
+}
+
+function connectControl() {
+  if (stopped) return;
+  ctl = new WebSocket(BASE + "/ws/ctl?key=" + encodeURIComponent(KEY));
+  ctl.binaryType = "arraybuffer";
+  setConn("", "Connecting...");
+  ctl.onopen = () => setConn("live", "Live");
+  ctl.onmessage = (e) => {
+    if (typeof e.data !== "string") return;
+    const msg = JSON.parse(e.data);
+    if (msg.type === "hello") { cfg = Object.assign(cfg, msg); startFrames(); }
+    else if (msg.type === "state") render(msg);
+  };
+  ctl.onclose = (e) => {
+    if (e.code === 4403) { stopped = true; setConn("lost", "Wrong link"); return; }
+    setConn("lost", "Reconnecting...");
+    setTimeout(connectControl, 1500);
+  };
+}
+
+function connectAudio() {
+  if (stopped || voiceOff) return;
+  audioWs = new WebSocket(BASE + "/ws/audio?key=" + encodeURIComponent(KEY));
+  audioWs.binaryType = "arraybuffer";
+  audioWs.onmessage = (e) => { if (typeof e.data !== "string") play(e.data); };
+  audioWs.onclose = (e) => {
+    if (e.code === 4000) { voiceOff = true; return; }        // voice is off on the computer
+    if (e.code !== 4403) setTimeout(connectAudio, 2000);
+  };
+}
+
+function play(data) {
+  const pcm = new Int16Array(data, 0, data.byteLength >> 1);
+  if (!pcm.length) return;
+  const buffer = ctx.createBuffer(1, pcm.length, cfg.audio_out_rate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  const at = Math.max(ctx.currentTime + 0.06, playEnd);
+  node.start(at);
+  playEnd = at + buffer.duration;
+}
+
+function startFrames() {
+  clearInterval(frameTimer);
+  frameTimer = setInterval(sendFrame, 1000 / Math.max(1, cfg.fps));
+}
+
+const canvas = document.createElement("canvas");
+function sendFrame() {
+  const video = $("video");
+  if (sending || document.hidden || !ctl || ctl.readyState !== 1 || ctl.bufferedAmount > 300000 || !video.videoWidth) return;
+  const scale = Math.min(1, cfg.side / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  sending = true;
+  canvas.toBlob((blob) => {
+    sending = false;
+    if (blob && ctl && ctl.readyState === 1) ctl.send(blob);
+  }, "image/jpeg", 0.75);
+}
+
+function render(s) {
+  const v = s.voice || { state: "off", text: "Voice is off" };
+  $("voice").className = "voice " + v.state;
+  $("voiceText").textContent = v.text;
+  $("mic").classList.toggle("muted", v.state === "muted" || v.state === "off");
+  $("auto").classList.toggle("on", !!s.auto);
+  $("autoText").textContent = s.auto ? "Auto on" : "Auto off";
+  $("descBox").classList.toggle("busy", !!s.analysing);
+  const desc = $("desc");
+  if (s.description) { desc.textContent = s.description; desc.classList.remove("dim"); }
+  else {
+    desc.textContent = s.auto ? "Waiting for the first description..." : "Automatic descriptions are off. Tap Describe, or just ask.";
+    desc.classList.add("dim");
+  }
+  $("descMeta").textContent = s.analysing ? "analysing..." : (s.latency_s ? s.latency_s + " s" : "");
+  $("chips").replaceChildren(...(s.objects || []).map((o) => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = o; return c; }));
+  $("descErr").textContent = s.error || "";
+  $("descErr").classList.toggle("hidden", !s.error);
+  $("chat").replaceChildren(...(s.lines || []).map((line) => {
+    const you = line.startsWith("You: ");
+    const p = document.createElement("p"); p.className = "msg " + (you ? "you" : "bot");
+    const who = document.createElement("b"); who.textContent = you ? "You" : "i-bot";
+    p.append(who, document.createTextNode(line.replace(/^(You|Bot): /, "")));
+    return p;
+  }));
+  const scroll = document.querySelector(".scroll");
+  scroll.scrollTop = scroll.scrollHeight;
+}
+
+function send(obj) { if (ctl && ctl.readyState === 1) ctl.send(JSON.stringify(obj)); }
+
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !$("start").classList.contains("hidden")) return;
+  if (!document.hidden) { keepAwake(); if (ctx) ctx.resume(); }
+});
+
+$("go").onclick = start;
+$("describe").onclick = () => send({ type: "key", key: "describe" });
+$("auto").onclick = () => send({ type: "key", key: "auto" });
+$("mic").onclick = () => send({ type: "key", key: "mute" });
+$("flip").onclick = flipCamera;
+$("grip").onclick = () => $("sheet").classList.toggle("small");
+$("type").onclick = () => { $("ask").classList.toggle("hidden"); if (!$("ask").classList.contains("hidden")) $("question").focus(); };
+$("ask").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("question").value.trim();
+  if (text) { send({ type: "ask", text }); $("question").value = ""; }
+};
+</script>
+</body>
+</html>

@@ -10,6 +10,7 @@ MODE=batch   every video in videos/ (or VIDEO in settings.py) is analysed along 
 MODE=stream  webcam (CAMERA in settings.py), or a video file (STREAM_VIDEO) played at normal
              speed like a live camera, with a live window; saves
              results_stream/<webcam0 or video>_<time>.mp4 (recording with overlay) and .jsonl.
+Phone:       python phone_camera.py  (the phone's camera, microphone and speaker; see phone.py)
 
 Voice questions (stream mode, talk.py): no key to press, just talk. Qwen answers about the frame
 that was on screen when you started talking; a video file pauses on it until the answer has been
@@ -38,7 +39,14 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from config import BATCH_FOLDER, STREAM_FOLDER, batch_inputs, find_video, output_paths, parse_args
+from config import (
+    BATCH_FOLDER,
+    STREAM_FOLDER,
+    batch_inputs,
+    find_video,
+    output_paths,
+    parse_args,
+)
 from qwen_client import Analysis, ApiGateAuth, QwenClient, QwenError
 from talk import start_talk, start_text_input
 
@@ -420,8 +428,12 @@ def run_batch(args) -> None:
 # =============================== stream mode ==================================
 
 def open_stream_source(args):
-    """The webcam, or the STREAM_VIDEO file played like a live camera.
-    Returns (capture, name for the output files, the file's fps or None for a webcam)."""
+    """The webcam, the phone (phone_camera.py), or the STREAM_VIDEO file played like a live camera.
+    Returns (capture, name for the output files, the file's fps or None for a live camera)."""
+    if getattr(args, "phone", False):
+        from phone import open_phone  # web server + tunnel; waits for the phone
+
+        return open_phone(args), "phone", None
     if getattr(args, "stream_video", None):
         path = find_video(args.stream_video)
         cap = cv2.VideoCapture(path)
@@ -465,13 +477,20 @@ def run_stream(args) -> None:
 
     # Voice: just talk. Qwen gets the frame from when you started (and the one when you stopped).
     # A video file pauses on that frame until the answer has been spoken (PAUSE_ON_QUESTION).
-    talk = (start_talk(args, log_out, started, pause_on_question=bool(play_fps) and args.pause_on_question)
-            if args.voice else None)
+    phone = getattr(cap, "link", None)        # the phone's web server (phone_camera.py), else None
+    if not args.voice:
+        talk = None
+    elif phone is not None:
+        from phone import start_phone_talk
+
+        talk = start_phone_talk(args, log_out, started, phone)
+    else:
+        talk = start_talk(args, log_out, started, pause_on_question=bool(play_fps) and args.pause_on_question)
     frames_read, paused_for = 0, 0.0
     ended_at = 0.0
     raw: np.ndarray | None = None              # the last frame read, without the overlay
 
-    shown = f"video {source}" if play_fps else f"camera {args.camera}"
+    shown = f"video {source}" if play_fps else "phone camera" if phone else f"camera {args.camera}"
     print(f"Stream mode: {shown}, model {args.model}. Recording to {video_out}\n"
           + ("Press space to analyse, a for auto, " + ("m to mute the mic, " if talk else "") + "q to quit."
              if not args.no_display else "Ctrl+C to stop."),
@@ -521,9 +540,10 @@ def run_stream(args) -> None:
                         talk.camera.set_latest(frame, (frames_read - 1) / play_fps if play_fps
                                                else time.monotonic() - started)
             now = time.monotonic()
+            stale = getattr(cap, "stale", False)       # the phone stopped sending: nothing new to describe
 
             # Keep a copy of a frame every FRAME_GAP seconds (not every frame, and not while paused)
-            if not frozen and now - last_sample >= args.frame_gap:
+            if not frozen and not stale and now - last_sample >= args.frame_gap:
                 buffer.append((now, frame.copy()))     # copy: OpenCV may reuse the frame's memory
                 last_sample = now
 
@@ -540,7 +560,7 @@ def run_stream(args) -> None:
                 handle(item)
 
             # Automatic runs wait for a full burst of frames; a key press uses what's there.
-            due = auto and len(buffer) == buffer.maxlen and now - last_activity >= args.interval
+            due = auto and not stale and len(buffer) == buffer.maxlen and now - last_activity >= args.interval
             if (due or manual_requested) and buffer and not worker.busy:
                 frames = [f for _, f in buffer]
                 span = buffer[-1][0] - buffer[0][0]
@@ -565,6 +585,8 @@ def run_stream(args) -> None:
                 shown_analysis = Analysis([], "Automatic descriptions are off (INTERVAL = 0, or A pressed). "
                                           "Press space to describe now. Questions work anyway.", 0.0, "")
             draw_overlay(display, shown_analysis, status, color, chat_lines or None, voice_status, voice_color)
+            if phone is not None:                      # the phone shows the same, in its own page
+                phone.publish(current, worker.busy, error, auto, talk)
 
             # Record what is on screen
             if writer is None:
@@ -575,12 +597,14 @@ def run_stream(args) -> None:
                 writer.write(display)
                 written += 1
 
+            pressed = phone.take_keys() if phone is not None else []    # the phone's buttons
             if not args.no_display:
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
-                char = chr(key).lower() if 0 < key < 128 else ""
-                if char == "q" or key == 27:
-                    break
+                pressed.append("q" if key == 27 else chr(key).lower() if 0 < key < 128 else "")
+            if "q" in pressed:
+                break
+            for char in pressed:
                 if char == " ":
                     manual_requested = True
                 elif char == "a":
@@ -597,9 +621,9 @@ def run_stream(args) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        cap.release()
         if talk:
             talk.close()
+        cap.release()                                  # the phone: also stops its web server and tunnel
         if writer is not None:
             writer.release()
         if not args.no_display:
