@@ -174,28 +174,27 @@ base, prompts, voice settings, recording) is the same as `MODE=stream`.
 
 3. A window shows a QR code (the link is also printed). Scan it with the phone, or open the
    `https://...trycloudflare.com/?key=...` link in Chrome (Android) or Safari (iPhone).
-4. Tap **Start** and allow the camera and microphone. Use earphones on the phone if you can.
+4. Tap the orange button and allow the camera and microphone. Use earphones on the phone if you can.
 
-On the phone:
+The phone then shows only the camera picture, with what i-bot sees written at the bottom and a
+status line (listening, hearing you, thinking, speaking). There are no buttons: just talk, as often
+as you like. It uses the back camera, and automatic descriptions are on.
 
-| Button | Action |
-|---|---|
-| **Describe** | Analyse now (Space) |
-| **Auto** | Automatic analysis on or off (A) |
-| Orange **mic** | Mute or unmute the phone's microphone (M) |
-| **Type** | Type a question instead of saying it |
-| **Flip** | Switch between the back and front camera |
+The laptop window shows the same picture and answers, and its keys still work (Space describes now,
+**A** turns automatic descriptions on or off, **M** mutes the phone's microphone, typed questions go
+in the laptop's terminal). **Q** / **Esc** in the window stops and saves
+`results_stream/phone_<date-time>.mp4` and `.jsonl`.
 
-The laptop window shows the same picture and answers, and the keys there still work. **Q** / **Esc**
-in the window stops and saves `results_stream/phone_<date-time>.mp4` and `.jsonl`.
+The phone is a **live** camera only. To ask about a recorded video, use the laptop with
+`STREAM_VIDEO` (see [Modes](#modes)).
 
 The memory of the video (`MEMORY`) works here too: times are seconds since the phone connected,
 so "what did you see 20 seconds ago?" works, and it is forgotten when the app stops.
 
 The link contains a new random key on every run: anyone with the link can see the camera session,
 so do not share it. The tunnel ends when the app stops. `STREAM_VIDEO` and `CAMERA` are ignored in
-this mode. Settings: `PHONE_FPS` (frames per second sent, default 8), `PHONE_SIDE` (frame size, default
-640), `PHONE_PORT` (default 8765), `PHONE_TUNNEL = 'none'` to use your own tunnel (for example
+this mode. Settings: `PHONE_FPS` (frames per second sent, default 4), `PHONE_SIDE` (frame size, default
+480), `PHONE_PORT` (default 8765), `PHONE_TUNNEL = 'none'` to use your own tunnel (for example
 `ngrok http 8765`, then open its https address with `/?key=...` from the printed link).
 
 ## Talking to the model
@@ -397,7 +396,7 @@ that listed those features.
 | Phone: link does not open at first | A new tunnel can take up to a minute; wait and reload |
 | Phone: camera or mic not allowed | Use the https link (not http), allow both in the browser's site settings, tap Start again |
 | Phone: `voice: waiting for the phone` stays | Reload the page on the phone; check the phone has signal or Wi-Fi |
-| Phone: picture is slow or jerky | Lower `PHONE_FPS` (e.g. 4) or `PHONE_SIDE` (e.g. 480); move closer to the Wi-Fi |
+| Phone: the voice lags or the answer stutters | Wi-Fi rather than mobile data; lower `PHONE_FPS` (e.g. 2) or `PHONE_SIDE` (e.g. 360) so the picture leaves room for the voice |
 | Private: `Server returned 404` | Check `QWEN_BASE_URL` ends in `/v1` (without `/chat/completions`) and `QWEN_MODEL` is correct |
 
 ## Privacy

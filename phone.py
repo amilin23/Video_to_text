@@ -51,7 +51,7 @@ class PhoneLink:
     """The web server the phone talks to. It runs in its own thread with its own event loop;
     the window loop reads frames from it and sends it what to show."""
 
-    def __init__(self, port: int = 8765, fps: float = 8, side: int = 640, key: str | None = None) -> None:
+    def __init__(self, port: int = 8765, fps: float = 4, side: int = 480, key: str | None = None) -> None:
         self.port, self.fps, self.side = int(port), float(fps), int(side)
         self.key = key or secrets.token_urlsafe(9)
         self.public_url: str | None = None
@@ -61,7 +61,7 @@ class PhoneLink:
         self.ctl = None                                  # the phone page's control websocket
         self.server = self.thread = self.tunnel = None
         self._frames = threading.Condition()
-        self._frame: np.ndarray | None = None
+        self._jpeg = b""
         self._frame_n = 0
         self._frame_at = 0.0
         self._keys: queue.Queue[str] = queue.Queue()
@@ -165,11 +165,12 @@ class PhoneLink:
 
     # ------------------------------------------------------------------ frames from the phone
     def put_jpeg(self, data: bytes) -> bool:
-        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
+        """Keep the newest JPEG as it came. It is decoded by next_frame (the window loop's thread),
+        not here: this runs on the server loop, which also carries the voice."""
+        if not data.startswith(b"\xff\xd8"):
             return False
         with self._frames:
-            self._frame, self._frame_at = frame, time.monotonic()
+            self._jpeg, self._frame_at = data, time.monotonic()
             self._frame_n += 1
             self._frames.notify_all()
         return True
@@ -178,9 +179,11 @@ class PhoneLink:
         """The newest frame if it is newer than number `after` (waits up to timeout), else None."""
         with self._frames:
             self._frames.wait_for(lambda: self._frame_n > after, timeout)
-            if self._frame_n > after:
-                return self._frame_n, self._frame
-            return after, None
+            if self._frame_n <= after:
+                return after, None
+            n, data = self._frame_n, self._jpeg
+        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        return (n, frame) if frame is not None else (after, None)
 
     @property
     def connected(self) -> bool:
@@ -299,7 +302,7 @@ class PhoneTalk(Talk):
             await self.worker.cancel()
         transport = FastAPIWebsocketTransport(ws, FastAPIWebsocketParams(
             audio_in_enabled=True, audio_out_enabled=True, serializer=phone_serializer(),
-            allowed_origins=[], session_timeout=None))
+            audio_out_10ms_chunks=8, allowed_origins=[], session_timeout=None))
         try:
             worker = self.build(self.args, self.camera, self.log, self.kb, self.usage, transport=transport)
         except TalkUnavailable as exc:
@@ -464,7 +467,7 @@ def waiting_screen(link: str, size: int = 720) -> np.ndarray:
         screen[40:40 + side, 40:40 + side] = code[:, :, None]
     x = size - 80 if matrix is not None else 40
     text = ["Scan with the phone camera", "(or open the link printed", "in the terminal)", "",
-            "Then tap Start and allow", "the camera and microphone.", "", "Waiting for the phone...",
+            "Tap the orange button, allow", "the camera and microphone.", "", "Waiting for the phone...",
             "q = quit"]
     for i, line in enumerate(text):
         cv2.putText(screen, line, (x, 90 + 48 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (110, 58, 30), 2, cv2.LINE_AA)

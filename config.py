@@ -61,8 +61,8 @@ DEFAULTS = {
     # phone as the camera (phone_camera.py, phone.py)
     "phone_port": 8765,
     "phone_tunnel": "cloudflared",
-    "phone_fps": 8,
-    "phone_side": 640,
+    "phone_fps": 4,
+    "phone_side": 480,
 }
 
 # Settings that live only in .env. Each setting has exactly one home, so a value in settings.py

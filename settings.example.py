@@ -219,10 +219,12 @@ PHONE_PORT = 8765
 # http://localhost:PHONE_PORT (e.g. ngrok) and add /?key=... to its address.
 PHONE_TUNNEL = 'cloudflared'
 
-# Frames per second the phone sends, and their size in pixels (longest side). More = smoother,
-# but more data over mobile networks. Qwen gets MAX_SIDE / CHAT_MAX_SIDE anyway.
-PHONE_FPS = 8
-PHONE_SIDE = 640
+# Frames per second the phone sends, and their size in pixels (longest side). More = a smoother
+# picture on the computer, but the upload competes with the phone's microphone: too much and the
+# voice lags. Descriptions sample a frame every FRAME_GAP seconds, so 4 is plenty. Qwen gets
+# at most MAX_SIDE / CHAT_MAX_SIDE anyway.
+PHONE_FPS = 4
+PHONE_SIDE = 480
 
 
 # Output is always saved:

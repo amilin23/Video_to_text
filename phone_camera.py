@@ -2,14 +2,14 @@
 
     python phone_camera.py
 
-Then open the https link it prints (or scan the QR code) on the phone and tap Start. The phone
+Then open the https link it prints (or scan the QR code) on the phone and tap the orange button. The phone
 sends its camera and microphone to this computer, which runs everything exactly as
 live_camera.py does with the webcam: automatic descriptions, voice questions with the knowledge
 base, ElevenLabs voice. The answers play on the phone. Settings: PHONE_* in settings.py; see
 phone.py for how it works.
 
 Keys in the window on this computer: space = describe now, a = automatic on/off,
-m = mute the microphone, q/Esc = quit (or Ctrl+C). The phone has the same buttons.
+m = mute the phone's microphone, q/Esc = quit (or Ctrl+C). The phone has no buttons: just talk.
 """
 
 from config import parse_args
