@@ -70,6 +70,7 @@ class FakeTalk:
         self.log = SimpleNamespace(question="")
         self.closed = False
         self.seen = []
+        self.remembered = []         # the memory as it was during the run (it is cleared at the end)
 
     def busy(self):
         return self.camera.frozen or self.camera.bot_speaking
@@ -77,6 +78,7 @@ class FakeTalk:
     def overlay(self):
         if self.camera.latest is not None:
             self.seen.append(self.camera.latest)
+        self.remembered = list(self.camera.memory.entries)
         return ["You: what is this?"], "mic on: just talk", (0, 255, 0)
 
     def toggle_mic(self):
@@ -101,7 +103,25 @@ def test_stream_gives_the_conversation_clean_frames_and_the_latest_description(t
     assert talk.seen and all((f == 200).all() for f in talk.seen)   # never the frame with the overlay
     assert talk.camera.latest_t is not None and talk.camera.latest_t > 0
     assert talk.camera.scene == "A cup."                 # the automatic description, for Qwen and the KB
+    assert len(talk.remembered) >= 1                     # ...and kept with its frame for later questions
+    t, description, url, _ = talk.remembered[0]
+    assert description == "A cup." and t is not None and url.startswith("data:image/jpeg")
+    assert len(talk.camera.memory) == 0                  # forgotten when the video ends
     assert talk.closed
+
+
+def test_stream_with_memory_off_remembers_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    monkeypatch.setattr(live_camera.cv2, "VideoCapture", FakeCamera)
+    talk = FakeTalk()
+    monkeypatch.setattr(live_camera, "start_talk", lambda args, log, t0, **kw: talk)
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.5,
+                           no_display=True, max_runtime=2, voice=True, chat_frames=2, memory=False)
+    live_camera.run_stream(args)
+
+    assert talk.camera.scene == "A cup."                 # the latest description is still used
+    assert talk.remembered == []
 
 
 def test_stream_without_voice_never_starts_it(tmp_path, monkeypatch):

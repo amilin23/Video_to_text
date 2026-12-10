@@ -200,6 +200,125 @@ def test_english_with_malay():
     assert "Malay" in talk.system_prompt(make_args(language="en+ms"))
 
 
+
+# ---------------------------------------------------------------- memory of the video so far
+
+def remembering_camera():
+    camera = talk.CameraState()
+    camera.memory.max_side = 320
+    camera.memory.add(5, "A router on a shelf; the LOS light is red.", frame_of(60))
+    camera.memory.add(20, "A person ties the cables behind the router.", frame_of(120))
+    camera.memory.add(35, "The router lights are green; the person walks away.", frame_of(180))
+    camera.set_latest(frame_of(240), 40)
+    return camera
+
+
+def test_the_timeline_keeps_the_newest_descriptions_when_they_do_not_all_fit():
+    camera = remembering_camera()
+    full = camera.memory.timeline(3000)
+    assert full.splitlines()[0] == "[0:05] A router on a shelf; the LOS light is red."
+    assert full.splitlines()[-1].startswith("[0:35]")
+    short = camera.memory.timeline(110)
+    assert short.startswith("(older descriptions left out)") and "[0:35]" in short and "[0:05]" not in short
+    camera.memory.add(50, "   ", frame_of(1))                         # empty descriptions are not kept
+    assert len(camera.memory) == 3
+
+
+def test_recall_picks_the_earlier_frames_that_match_the_question():
+    memory = remembering_camera().memory
+    picked = memory.recall("Was the LOS light red earlier?", 1)
+    assert [t for t, _, _ in picked] == [5]                            # 'LOS' and 'red' only match 0:05
+    assert decode(picked[0][2]).mean() == pytest.approx(60, abs=2)
+    assert memory.recall("what was the weather", 2) == []              # nothing matches: no frames
+    assert memory.recall("LOS red", 2, before=5.5) == []               # the live frame shows that moment
+    both = memory.recall("router cables", 2)
+    assert [t for t, _, _ in both] == [20, 35]       # 0:20 matches both words; a tie goes to the newer; oldest first
+
+
+def test_questions_about_the_past_are_recognised():
+    assert talk.asks_about_the_past("Was the LOS light red earlier?")
+    assert talk.asks_about_the_past("lampu LOS tadi warna apa")
+    assert talk.asks_about_the_past("what did he do just now")
+    assert not talk.asks_about_the_past("Is the LOS light red?")
+
+
+def test_a_question_about_the_past_gets_the_timeline_and_the_earlier_frame():
+    camera = remembering_camera()
+    camera.user_started()
+    out, _, t = talk.prepare_messages([{"role": "user", "content": "Was the LOS light red earlier?"}],
+                                      camera, None, make_args(memory_frames=2, memory_max_chars=3000))
+    assert t == 40
+    parts = out[1]["content"]
+    texts = [p["text"] for p in parts if p["type"] == "text"]
+    assert texts[0] == talk.EARLIER_INTRO and texts[1].startswith("[0:05]")
+    intro = texts[-1]
+    assert intro.startswith("Now the LIVE camera.") and "[0:20] A person ties the cables" in intro
+    urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
+    assert len(urls) == 2                                              # the earlier frame, then the live one
+    assert decode(urls[0]).mean() == pytest.approx(60, abs=2) and decode(urls[1]).mean() == pytest.approx(240, abs=2)
+
+
+def test_a_question_about_now_gets_the_timeline_but_no_earlier_frames():
+    camera = remembering_camera()
+    out, _, _ = talk.prepare_messages([{"role": "user", "content": "Is the LOS light red?"}],
+                                      camera, None, make_args(memory_frames=2, memory_max_chars=3000))
+    parts = out[1]["content"]
+    assert sum(p["type"] == "image_url" for p in parts) == 1
+    assert "[0:05] A router on a shelf" in parts[0]["text"]
+    out, _, _ = talk.prepare_messages([{"role": "user", "content": "Was the LOS light red earlier?"}],
+                                      camera, None, make_args(memory_frames=0, memory_max_chars=3000))
+    assert sum(p["type"] == "image_url" for p in out[1]["content"]) == 1   # MEMORY_FRAMES = 0: text only
+
+def test_a_time_in_the_question_is_understood():
+    t = talk.time_in_question
+    assert t("what was on screen at 0:21?") == 21
+    assert t("apa ada pada 1:05") == 65
+    assert t("at 21 seconds") == 21 and t("pada saat 21") == 21 and t("saat ke-21") == 21
+    assert t("after 1 minute 5 seconds") == 65 and t("2 minit") == 120
+    assert t("what happened 10 seconds ago", now=40) == 30 and t("10 saat lalu", now=5) == 0
+    assert t("10 seconds ago") is None                                  # no clock to count back from
+    for question in ("Is LAN 2 on?", "Is the 5G light on?", "Is 2.4G on?", "how many plugs, 4?"):
+        assert t(question) is None
+
+
+def test_a_named_time_gets_the_frame_from_then():
+    camera = remembering_camera()
+    out, _, _ = talk.prepare_messages([{"role": "user", "content": "What was on screen at 0:19?"}],
+                                      camera, None, make_args(memory_frames=1, memory_max_chars=3000))
+    parts = out[1]["content"]
+    assert [p["text"] for p in parts if p["type"] == "text"][1].startswith("[0:20]")   # nearest to 0:19
+    urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
+    assert decode(urls[0]).mean() == pytest.approx(120, abs=2)
+    assert camera.memory.last_recalled == [20]
+    assert camera.memory.at(80) is None                                 # nothing remembered near 1:20
+    assert camera.memory.at(40, before=40) is None                      # the live frame shows it
+
+
+def test_memory_off_sends_only_the_latest_description():
+    camera = remembering_camera()
+    camera.scene = "The router lights are green."
+    out, _, _ = talk.prepare_messages([{"role": "user", "content": "Was the LOS light red at 0:05?"}],
+                                      camera, None, make_args(memory=False, memory_frames=2, memory_max_chars=3000))
+    parts = out[1]["content"]
+    assert sum(p["type"] == "image_url" for p in parts) == 1           # the live frame only
+    assert "[0:05]" not in parts[-2]["text"] and "The router lights are green." in parts[-2]["text"]
+    assert camera.memory.last_recalled == []
+
+
+def test_the_log_says_whether_memory_was_on(tmp_path):
+    camera = talk.CameraState()
+    path = tmp_path / "run.jsonl"
+    log = talk.TurnLog(str(path), 0.0, camera)
+    for recalled in ([5.0, 20.0], None):
+        log.heard("was it red earlier")
+        log.question_sent(None, 40.0, recalled)
+        log.answer_piece("Yes, at 0:05.")
+        log.turn_done()
+    on, off = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert on["memory"] is True and on["earlier_frames_at_s"] == [5.0, 20.0]
+    assert off["memory"] is False and "earlier_frames_at_s" not in off
+
+
 # ---------------------------------------------------------------- APIGate
 
 def test_apigate_base_url():

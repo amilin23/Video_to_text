@@ -479,6 +479,8 @@ def run_stream(args) -> None:
     if talk:
         start_text_input(talk)
 
+    remembered: tuple[float | None, np.ndarray] | None = None     # the analysis waiting for its answer
+
     def handle(item) -> None:
         nonlocal current, error
         if isinstance(item, Exception):
@@ -489,6 +491,8 @@ def run_stream(args) -> None:
             report(item, args.model, log_out, elapsed_s=round(time.monotonic() - started, 2))
             if talk:
                 talk.camera.scene = item.description
+                if remembered:              # the time and frame of this analysis, for later questions
+                    talk.camera.memory.add(remembered[0], item.description, remembered[1])
 
     try:
         while True:
@@ -546,6 +550,8 @@ def run_stream(args) -> None:
                 span = buffer[-1][0] - buffer[0][0]
                 previous = current.description if current else None
                 worker.submit(frames, span, previous, yolo_labels or None)
+                if talk and getattr(args, "memory", True):             # MEMORY: keep this analysis with its time and frame
+                    remembered = (talk.camera.latest_t, frames[-1])
                 last_activity = now
                 manual_requested = False
 
@@ -611,6 +617,8 @@ def run_stream(args) -> None:
         worker.wait(timeout=client.timeout_s)
     for item in worker.drain():
         handle(item)
+    if talk:
+        talk.camera.memory.clear()             # the memory belongs to this video only
     print(f"Saved {video_out}\n      {log_out}", flush=True)
 
 

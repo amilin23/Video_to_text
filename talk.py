@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
+import re
 import sys
 import threading
 import time
@@ -32,6 +34,7 @@ from collections import deque
 import numpy as np
 
 from config import STREAM_FOLDER, resolve_knowledge_dir
+from knowledge import tokenize
 from qwen_client import (CHAT_SYSTEM_PROMPT, KNOWLEDGE_INTRO, LANGUAGE_HINTS, REFERENCE_INTRO, ApiGateAuth,
                          encode_frame)
 from voice import DEFAULT_VOICE_ID
@@ -49,6 +52,135 @@ STATUS_COLORS = {"off": (255, 255, 255), "muted": (0, 0, 255), "starting": (0, 2
 
 class TalkUnavailable(RuntimeError):
     """Why voice questions cannot run (no key, Pipecat or PyAudio missing)."""
+
+
+# ============================ memory of the video so far =============================
+
+MEMORY_ENTRIES = 200            # automatic descriptions kept (older ones drop out)
+# Words that show a question is about an earlier moment (English and Malay). Only then are
+# earlier frames sent; the text timeline is sent with every question.
+PAST_WORDS = set("""
+earlier before previous previously ago already beginning started was were did had happened
+tadi sebelum sebelumnya awal mula mulanya permulaan dulu td lepas tadinya
+""".split())
+_WORD = re.compile(r"[a-z]+")
+
+
+def fmt_t(t: float | None) -> str:
+    if t is None:
+        return "?"
+    minutes, seconds = divmod(int(t), 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def asks_about_the_past(question: str) -> bool:
+    text = question.lower()
+    return "just now" in text or "baru tadi" in text or bool(PAST_WORDS & set(_WORD.findall(text)))
+
+
+# A moment named in the question: "0:21", "1 minute 5 seconds", "21 seconds", "saat 21", "10 seconds ago"
+_SECONDS = r"(?:s|sec|secs|second|seconds|saat)"
+_MINUTES = r"(?:min|mins|minute|minutes|minit)"
+_CLOCK = re.compile(r"(?<![\d.:])(\d{1,2}):([0-5]\d)(?![\d:])")
+_MIN_SEC = re.compile(rf"\b(\d+)\s*{_MINUTES}\b(?:\s*(?:and|dan)?\s*(\d+)\s*{_SECONDS}\b)?")
+_SEC = re.compile(rf"\b(\d+)\s*{_SECONDS}\b")
+_SAAT = re.compile(r"\b(?:saat|second)\s*(?:ke-?\s*)?(\d+)\b")
+_AGO = re.compile(r"\s*(?:ago|lalu|yang lalu)\b")
+
+
+def time_in_question(question: str, now: float | None = None) -> float | None:
+    """The video time (seconds) a question names, or None. "10 seconds ago" counts back from now."""
+    text = question.lower()
+    m = _CLOCK.search(text)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = _MIN_SEC.search(text)
+    if m:
+        seconds = int(m.group(1)) * 60 + int(m.group(2) or 0)
+    else:
+        m = _SEC.search(text) or _SAAT.search(text)
+        if not m:
+            return None
+        seconds = int(m.group(1))
+    if _AGO.match(text, m.end()):
+        return None if now is None else max(0.0, now - seconds)
+    return float(seconds)
+
+
+class SceneMemory:
+    """What the automatic descriptions saw so far: (time, description, small frame), oldest first.
+    Lets questions about earlier moments be answered after the video has moved on."""
+
+    def __init__(self, max_side: int = 448, max_entries: int = MEMORY_ENTRIES) -> None:
+        self.lock = threading.Lock()
+        self.max_side = max_side
+        self.entries: deque[tuple[float | None, str, str | None, set[str]]] = deque(maxlen=max_entries)
+        self.last_recalled: list[float | None] = []     # times of the earlier frames sent with the last question
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def add(self, t: float | None, description: str | None, frame: np.ndarray | None = None) -> None:
+        description = (description or "").strip()
+        if not description:
+            return
+        url = encode_frame(frame, self.max_side) if frame is not None else None   # encoded once
+        with self.lock:
+            self.entries.append((t, description, url, set(tokenize(description))))
+
+    def clear(self) -> None:
+        with self.lock:
+            self.entries.clear()
+
+    def at(self, t: float, before: float | None = None, within: float = 8.0):
+        """The remembered frame nearest to video time t (if one is within `within` seconds), as
+        (time, description, frame). None when the live frame already shows that moment."""
+        if before is not None and abs(before - t) <= 1:
+            return None
+        with self.lock:
+            entries = [e for e in self.entries if e[2] and e[0] is not None]
+        if not entries:
+            return None
+        best = min(entries, key=lambda e: abs(e[0] - t))
+        return (best[0], best[1], best[2]) if abs(best[0] - t) <= within else None
+
+    def timeline(self, max_chars: int) -> str:
+        """The descriptions, newest kept first when they do not all fit, printed oldest first."""
+        with self.lock:
+            entries = list(self.entries)
+        lines: list[str] = []
+        used = 0
+        for t, description, _, _ in reversed(entries):
+            line = f"[{fmt_t(t)}] {description}"
+            if lines and used + len(line) + 1 > max_chars:
+                break
+            lines.append(line[:max(0, max_chars)])
+            used += len(line) + 1
+        if not lines or max_chars <= 0:
+            return ""
+        older = "(older descriptions left out)\n" if len(lines) < len(entries) else ""
+        return older + "\n".join(reversed(lines))
+
+    def recall(self, question: str, count: int, before: float | None = None) -> list[tuple[float | None, str, str]]:
+        """Up to count earlier frames whose descriptions best match the question (rare words count
+        more), oldest first. Frames from the last second before `before` are left out: the live
+        frame already shows them."""
+        words = set(tokenize(question))
+        if count <= 0 or not words:
+            return []
+        with self.lock:
+            entries = [e for e in self.entries
+                       if e[2] and (before is None or e[0] is None or e[0] < before - 1)]
+        if not entries:
+            return []
+        df = {w: sum(1 for e in entries if w in e[3]) for w in words}
+        scored = []
+        for i, (t, description, url, seen) in enumerate(entries):
+            score = sum(math.log(1 + len(entries) / df[w]) for w in words & seen)
+            if score > 0:
+                scored.append((score, i, (t, description, url)))
+        scored.sort(key=lambda s: (s[0], s[1]), reverse=True)        # best, then newest
+        return [entry for _, _, entry in sorted(scored[:count], key=lambda s: s[1])]
 
 
 # ============================ shared with the window ================================
@@ -70,6 +202,7 @@ class CameraState:
         self.frozen = False
         self._freeze_deadline = 0.0
         self.scene: str | None = None              # latest automatic description, for Qwen and the KB
+        self.memory = SceneMemory()                # every automatic description so far, with a frame
         self.listening = True                      # False = the microphone is ignored (batch: analysing)
         self.mic_muted = False                     # the M key
         self.lines: deque[str] = deque(maxlen=4)   # the conversation shown on screen
@@ -183,7 +316,11 @@ def message_text(message) -> str:
     return ""
 
 
-def live_intro(count: int, scene: str | None) -> str:
+EARLIER_INTRO = ("Frames from EARLIER in the video (not the live view), each with its time "
+                 "[minutes:seconds] and what the automatic description said then:")
+
+
+def live_intro(count: int, scene: str | None, timeline: str = "") -> str:
     if count == 0:
         intro = "No camera image is available right now."
     elif count == 1:
@@ -191,25 +328,56 @@ def live_intro(count: int, scene: str | None) -> str:
     else:
         intro = ("Here are two LIVE camera frames: when the question started and when it ended. "
                  "Answer about what the question points at; if they differ, the newer one is the current view.")
-    if scene:
+    if timeline:
+        intro += ("\n\nWhat the video showed so far (automatic descriptions, [minutes:seconds], newest last). "
+                  "Use them for questions about earlier moments, and say when it was:\n" + timeline)
+    elif scene:
         intro += f" Automatic description of the video so far: {scene!r}."
     return intro
 
 
-def pictures_message(frames: list[np.ndarray], scene: str | None, selection, max_side: int) -> dict:
-    """One user message with the knowledge-base reference photos (if any), then the live frame(s)."""
+def pictures_message(frames: list[np.ndarray], scene: str | None, selection, max_side: int,
+                     timeline: str = "", earlier=()) -> dict:
+    """One user message with the knowledge-base reference photos (if any), earlier frames of the
+    video (if the question is about the past), then the live frame(s)."""
     content: list[dict] = []
-    intro = live_intro(len(frames), scene)
+    intro = live_intro(len(frames), scene, timeline)
     if selection is not None and selection.images:
         content.append({"type": "text", "text": REFERENCE_INTRO})
         for caption, url in selection.images:
             content.append({"type": "text", "text": caption})
             content.append({"type": "image_url", "image_url": {"url": url}})
+    if earlier:
+        content.append({"type": "text", "text": EARLIER_INTRO})
+        for t, description, url in earlier:
+            content.append({"type": "text", "text": f"[{fmt_t(t)}] {description}"})
+            content.append({"type": "image_url", "image_url": {"url": url}})
+    if content:
         intro = "Now the LIVE camera. " + intro
     content.append({"type": "text", "text": intro})
     for frame in frames:
         content.append({"type": "image_url", "image_url": {"url": encode_frame(frame, max_side)}})
     return {"role": "user", "content": content}
+
+
+def recall_earlier(memory: SceneMemory, question: str, count: int, now: float | None) -> list:
+    """Earlier frames for a question: the one at a time it names ("at 0:21", "10 seconds ago"),
+    then, for questions about the past, the ones whose descriptions match it. Oldest first."""
+    if count <= 0 or not question:
+        return []
+    picked = []
+    asked_t = time_in_question(question, now)
+    if asked_t is not None:
+        hit = memory.at(asked_t, before=now)
+        if hit:
+            picked.append(hit)
+    if asked_t is not None or asks_about_the_past(question):
+        for entry in memory.recall(question, count, before=now):
+            if len(picked) >= count:
+                break
+            if all(entry[0] != p[0] for p in picked):
+                picked.append(entry)
+    return sorted(picked, key=lambda e: -1 if e[0] is None else e[0])
 
 
 def prepare_messages(messages: list, camera: CameraState, kb, args):
@@ -228,7 +396,12 @@ def prepare_messages(messages: list, camera: CameraState, kb, args):
         selection = kb.select(question, camera.scene, args.knowledge_max_chars, args.knowledge_top_k,
                               args.knowledge_max_images)
     frames, frame_t = camera.take_question_frames(args.chat_frames)
-    pictures = pictures_message(frames, camera.scene, selection, args.chat_max_side)
+    timeline, earlier = "", []
+    if getattr(args, "memory", True):              # MEMORY = False: only the latest description, as before
+        timeline = camera.memory.timeline(getattr(args, "memory_max_chars", 3000))
+        earlier = recall_earlier(camera.memory, question, getattr(args, "memory_frames", 2), frame_t)
+    camera.memory.last_recalled = [t for t, _, _ in earlier]
+    pictures = pictures_message(frames, camera.scene, selection, args.chat_max_side, timeline, earlier)
     body.insert(asked if asked is not None else len(body), pictures)
     system = {"role": "system", "content": system_prompt(args, (selection.text if selection else None) or None)}
     return [system] + body, selection, frame_t
@@ -487,7 +660,8 @@ def _processor_classes():
                 messages, selection, frame_t = await asyncio.to_thread(
                     prepare_messages, frame.context.get_messages(), self.camera, self.kb, self.args)
                 frame.context.set_messages(messages)
-                self.log.question_sent(selection, frame_t)
+                self.log.question_sent(selection, frame_t, self.camera.memory.last_recalled
+                                       if getattr(self.args, "memory", True) else None)
             await self.push_frame(frame, direction)
 
     class MicGate(FrameProcessor):
@@ -624,6 +798,7 @@ class TurnLog:
         self.steps: list[str] = []
         self.selection = None
         self.frame_t: float | None = None
+        self.recalled: list | None = None          # None = MEMORY off; else times of the earlier frames sent
         self.spoken_chars = 0
 
     def write(self, entry: dict) -> None:
@@ -641,8 +816,8 @@ class TurnLog:
             self.camera.lines.append(line)
         print(f"\nYou:    {text}", flush=True)
 
-    def question_sent(self, selection, frame_t: float | None) -> None:
-        self.selection, self.frame_t = selection, frame_t
+    def question_sent(self, selection, frame_t: float | None, recalled: list | None = None) -> None:
+        self.selection, self.frame_t, self.recalled = selection, frame_t, recalled
 
     def answer_started(self) -> None:
         self.answer = ""
@@ -679,6 +854,9 @@ class TurnLog:
             entry["after_speech_s"] = self.after_speech_s
         if self.steps:
             entry["breakdown"] = self.steps
+        entry["memory"] = self.recalled is not None              # MEMORY on/off, to compare runs
+        if self.recalled:
+            entry["earlier_frames_at_s"] = [None if t is None else round(t, 2) for t in self.recalled]
         if self.kb_on:
             entry["kb_sources"] = self.selection.refs if self.selection else []      # "file#n", never content
             entry["kb_images"] = self.selection.image_refs if self.selection else []
@@ -775,6 +953,9 @@ def start_talk(args, log_path: str | None, started: float, pause_on_question: bo
     print(kb.summary() if kb else "Knowledge: none (add .md/.txt/.csv files to the knowledge folder).", flush=True)
     camera = CameraState(pause_on_question,
                          NO_WORDS_S_ACCURATE if getattr(args, "stt_model", "realtime") == "accurate" else NO_WORDS_S)
+    camera.memory.max_side = args.chat_max_side
+    print("Memory of the video: " + ("on (questions about earlier moments work)" if getattr(args, "memory", True)
+                                      else "off (only the latest description)") + ".", flush=True)
     log = TurnLog(log_path, started, camera, kb_on=kb is not None)
     usage = UsageTracker(os.path.join(STREAM_FOLDER, "voice_usage.json"))
     try:
