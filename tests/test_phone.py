@@ -35,8 +35,10 @@ class FakeVoice:
         self.camera = CameraState()
         self.log = FakeLog()
         self.closed = False
+        self.remembered = []
 
     def overlay(self):
+        self.remembered = list(self.camera.memory.entries)
         return None, "voice", (0, 255, 0)
 
     def phone_state(self):
@@ -334,6 +336,22 @@ def test_nothing_is_described_while_the_phone_sends_nothing(tmp_path, monkeypatc
     cam.stale = False
     live_camera.run_stream(args)
     assert client.calls >= 1
+
+
+def test_the_phone_remembers_what_it_saw_until_it_stops(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_camera, "STREAM_FOLDER", str(tmp_path / "results_stream"))
+    monkeypatch.setattr(live_camera, "make_client", lambda args: FakeClient())
+    cam, voice = FakePhoneCamera(), FakeVoice()
+    cam.link.keys = []                                 # automatic descriptions stay on
+    monkeypatch.setattr(phone, "open_phone", lambda args: cam)
+    monkeypatch.setattr(phone, "start_phone_talk", lambda args, log, t0, link: voice)
+    args = SimpleNamespace(camera=0, model="m", yolo=None, frames=2, frame_gap=0.1, interval=0.3,
+                           no_display=True, max_runtime=2, voice=True, chat_frames=2, phone=True)
+    live_camera.run_stream(args)
+
+    assert voice.remembered and voice.remembered[0][1] == "A router."
+    assert voice.remembered[0][0] > 0                  # seconds since the phone session started
+    assert len(voice.camera.memory) == 0               # forgotten when it stops
 
 
 # ---------------------------------------------------------------- Pipecat (when installed)

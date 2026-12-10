@@ -189,6 +189,9 @@ On the phone:
 The laptop window shows the same picture and answers, and the keys there still work. **Q** / **Esc**
 in the window stops and saves `results_stream/phone_<date-time>.mp4` and `.jsonl`.
 
+The memory of the video (`MEMORY`) works here too: times are seconds since the phone connected,
+so "what did you see 20 seconds ago?" works, and it is forgotten when the app stops.
+
 The link contains a new random key on every run: anyone with the link can see the camera session,
 so do not share it. The tunnel ends when the app stops. `STREAM_VIDEO` and `CAMERA` are ignored in
 this mode. Settings: `PHONE_FPS` (frames per second sent, default 8), `PHONE_SIDE` (frame size, default
@@ -240,6 +243,18 @@ frame Qwen answers about (not whatever is on screen by the time the answer comes
 Qwen also gets the latest automatic description, and the knowledge-base notes and reference photos
 that match the question (see `knowledge/README.md`). Each question is logged with `frame_at_s`: the
 video time (video file) or seconds since the start (webcam) of the frame that was used.
+
+**Memory of the video (`MEMORY`).** With `MEMORY = True` (default) every automatic description is
+kept with its time and a small frame while the video (or camera session) runs, so you can ask about
+something that has already gone off screen: "were the lights normal earlier?", "what was at 0:21?",
+"apa ada 10 saat lalu?". Each question gets the list of descriptions so far, and when it names a
+time or is about the past (earlier, before, just now, tadi, sebelum, ...) up to `MEMORY_FRAMES`
+earlier frames are sent too: the one nearest the time named, then the ones whose descriptions match
+the question. The memory is not saved: it starts empty and is forgotten when the video ends or you
+press **Q**. It only holds what the automatic descriptions saw (every `INTERVAL` seconds), so it is
+empty with automatic descriptions off. `MEMORY = False` gives the earlier behaviour (only the latest
+description and the live frame), to compare: each question's line in the `.jsonl` shows
+`"memory": true/false` and `earlier_frames_at_s`, the times of the earlier frames that were sent.
 
 Use **headphones**: the microphone is ignored while the bot speaks, but with speakers it can still
 pick up the end of its own answer. If someone else is talking nearby, press **M** to mute the mic.
@@ -310,6 +325,7 @@ voice question adds one line with `"type": "voice"`:
 | `STT_KEYTERMS`, `STT_PROVIDER` | Words to favour when transcribing; `'elevenlabs'` or `'whisper'` |
 | `MAX_SPEECH_CHARS`, `DAILY_CHAR_LIMIT` | Credit limits, see above |
 | `CHAT_FRAMES`, `HISTORY_TURNS`, `CHAT_PROMPT` | Frames sent with a question, turns remembered, instructions for answers |
+| `MEMORY`, `MEMORY_FRAMES`, `MEMORY_MAX_CHARS` | Memory of the video so far on/off, earlier frames per question, characters of descriptions sent |
 | `PHONE_FPS`, `PHONE_SIDE`, `PHONE_PORT`, `PHONE_TUNNEL` | Phone camera: frames per second, frame size, local port, `'cloudflared'` or `'none'` |
 
 `settings.py` is local and not tracked by git. New settings appear in `settings.example.py`.
@@ -364,6 +380,7 @@ that listed those features.
 | `missing the permission speech_to_text` (or `text_to_speech`) | Edit the key on elevenlabs.io and allow that permission |
 | `Could not open the microphone` / no reaction when you talk | Windows Settings > Privacy > Microphone: allow desktop apps; check the mic is not muted (**M**) |
 | `Voice is off: Pipecat is not installed` / `needs PyAudio` | `pip install -r requirements.txt` (Python 3.10 or newer) |
+| It cannot answer about something shown earlier | `MEMORY = True`, automatic descriptions on (`INTERVAL` > 0, not **A**); name the time ("at 0:21") or say "earlier"/"tadi" |
 | Half a question is sent | Raise `LISTEN_SILENCE` (e.g. 1.0) |
 | It heard different words | Headset mic close to the mouth; add the words to `STT_KEYTERMS`; `STT_MODEL = 'accurate'`; `LANGUAGE = 'en'` if you only speak English |
 | It answers its own voice or background talk | Use headphones; press **M** while others talk; raise `LISTEN_MIN_SPEECH_MS` |

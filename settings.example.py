@@ -155,6 +155,21 @@ HISTORY_TURNS = 4
 # 2 = also the frame from when you stopped (webcam only: the camera may have moved meanwhile)
 CHAT_FRAMES = 2
 
+# Memory of the video so far: every automatic description is kept with its time and frame, so
+# you can ask about a moment that has already played ("was the LOS light red earlier?").
+# It is kept only while this video (or camera session) runs: it starts empty and is gone at the end.
+# MEMORY = True: all descriptions (newest first, up to MEMORY_MAX_CHARS characters) go with every
+#   question. Up to MEMORY_FRAMES earlier frames are sent too when the question names a time
+#   ("at 0:21", "21 seconds", "saat 21", "10 seconds ago") or is about the past (earlier, before,
+#   tadi, sebelum, ...): the frame at that time, then the ones whose descriptions match it.
+#   MEMORY_FRAMES = 0 = descriptions only.
+# MEMORY = False: only the latest description and the live frame, as before (to compare).
+# The .jsonl shows "memory": true/false and "earlier_frames_at_s" for each question.
+# Needs automatic descriptions (INTERVAL > 0): with them off, nothing is remembered.
+MEMORY = True
+MEMORY_FRAMES = 2
+MEMORY_MAX_CHARS = 3000
+
 # Size of the frame(s) sent with a question, in pixels (longest side). Smaller = Qwen starts
 # answering sooner; larger = reads smaller details. Automatic descriptions still use MAX_SIDE.
 CHAT_MAX_SIDE = 448
